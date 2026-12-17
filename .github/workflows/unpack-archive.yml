@@ -1,0 +1,35 @@
+name: Unpack uploaded project archive
+
+on:
+  push:
+    branches:
+      - feature/blob-clash-unpacked
+    paths:
+      - bob-clash-repo.zip
+      - .github/workflows/unpack-archive.yml
+
+permissions:
+  contents: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout feature branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/blob-clash-unpacked
+          fetch-depth: 0
+
+      - name: Extract project files
+        run: |
+          test -f bob-clash-repo.zip
+          mkdir -p /tmp/bob-clash-unpacked
+          unzip -oq bob-clash-repo.zip -d /tmp/bob-clash-unpacked
+          cp -a /tmp/bob-clash-unpacked/. .
+          rm bob-clash-repo.zip
+          git add -A
+          if ! git diff --cached --quiet; then
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "Extract Blob Clash project source"
+            git push origin HEAD:feature/blob-clash-unpacked
+          fi

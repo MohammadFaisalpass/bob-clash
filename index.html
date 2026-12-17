@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Blob Clash</title>
+<meta name="description" content="Eat orbs, eat smaller blobs, avoid bigger ones. Multiplayer .io arena." />
+<style>
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #0b0e14;
+  font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+  touch-action: none;
+}
+
+#game {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+}
+
+#menu {
+  position: absolute;
+  z-index: 10;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: radial-gradient(circle at center, #182236, #0b0e14);
+  color: #fff;
+  text-align: center;
+  padding: 20px;
+}
+
+#menu h1 {
+  font-size: 42px;
+  margin: 0;
+  color: #4ade80;
+}
+
+#menu p {
+  margin: 0 0 8px;
+  color: #9aa5b8;
+}
+
+#nameInput {
+  padding: 12px 16px;
+  font-size: 16px;
+  border-radius: 8px;
+  border: none;
+  width: 220px;
+  text-align: center;
+}
+
+#playBtn {
+  padding: 12px 32px;
+  font-size: 18px;
+  font-weight: bold;
+  border-radius: 8px;
+  border: none;
+  background: #4ade80;
+  color: #063;
+  cursor: pointer;
+}
+
+#playBtn:active { transform: scale(0.97); }
+
+#hud {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 5;
+  color: #fff;
+  font-size: 14px;
+  text-align: right;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.8);
+  pointer-events: none;
+}
+
+#leaderboard {
+  background: rgba(0,0,0,0.35);
+  border-radius: 8px;
+  padding: 8px 12px;
+  min-width: 140px;
+  line-height: 1.5;
+}
+
+#myMass {
+  margin-top: 8px;
+  font-size: 16px;
+  font-weight: bold;
+}
+
+#inviteBtn {
+  margin-top: 10px;
+  pointer-events: auto;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: bold;
+  border-radius: 8px;
+  border: none;
+  background: #4ade80;
+  color: #063;
+  cursor: pointer;
+}
+
+#killfeed {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  pointer-events: none;
+}
+
+#killfeed div {
+  background: rgba(0,0,0,0.4);
+  color: #fff;
+  font-size: 13px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.8);
+  animation: fadeOut 4s forwards;
+}
+
+@keyframes fadeOut {
+  0% { opacity: 1; }
+  70% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+#onboarding {
+  position: absolute;
+  bottom: 90px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  background: rgba(0,0,0,0.55);
+  color: #fff;
+  padding: 12px 18px;
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 1.7;
+  text-align: center;
+  pointer-events: none;
+  animation: fadeOut 5s forwards;
+}
+
+#mobileControls {
+  position: absolute;
+  bottom: 20px;
+  right: 16px;
+  z-index: 5;
+  display: none;
+  gap: 10px;
+}
+
+#mobileControls button {
+  pointer-events: auto;
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  border: 2px solid rgba(255,255,255,0.4);
+  background: rgba(255,255,255,0.15);
+  color: #fff;
+  font-size: 12px;
+  font-weight: bold;
+  backdrop-filter: blur(2px);
+}
+
+#mobileControls button:active {
+  background: rgba(255,255,255,0.35);
+}
+
+@media (hover: none) and (pointer: coarse) {
+  #mobileControls { display: flex; }
+}
+
+</style>
+</head>
+<body>
+  <div id="menu">
+    <h1 id="menuTitle">Blob Clash</h1>
+    <p id="menuSubtitle">Eat orbs, eat smaller blobs, avoid bigger ones.</p>
+    <input id="nameInput" maxlength="12" placeholder="Enter your name" autocomplete="off" />
+    <button id="playBtn">Play</button>
+  </div>
+
+  <canvas id="game"></canvas>
+
+  <div id="killfeed"></div>
+
+  <div id="onboarding" style="display:none;">
+    <div>🖱️ Move mouse / drag finger to steer</div>
+    <div>⎵ Space to split · W to eject mass</div>
+    <div>🟢 Avoid green spiky viruses unless you're huge</div>
+  </div>
+
+  <div id="hud">
+    <div id="leaderboard"></div>
+    <div id="myMass"></div>
+    <button id="inviteBtn" style="display:none;">Invite friends</button>
+  </div>
+
+  <div id="mobileControls">
+    <button id="splitBtn">Split</button>
+    <button id="ejectBtn">Eject</button>
+  </div>
+
+  <!-- CrazyGames SDK: required for ads, cloud save, and QA preview tool -->
+  <script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
+  <!-- Socket.io client, used to talk to the multiplayer game server -->
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+  <script>
+// Where the multiplayer server lives.
+// Local development: leave as-is and run `npm start` in /server (port 3001).
+// Production: replace the URL below with your deployed server, e.g.
+//   "https://blob-clash-server.up.railway.app"
+const SERVER_URL =
+  location.hostname === "localhost" || location.hostname === "127.0.0.1"
+    ? "http://localhost:3001"
+    : "https://blob-clash-server.onrender.com";
+
+</script>
+  <script>
+const SERVER_OK = typeof SERVER_URL === "string" && !SERVER_URL.includes("YOUR-SERVER");
+const socket = io(SERVER_URL, { transports: ["websocket", "polling"] });
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const menu = document.getElementById("menu");
+const menuTitle = document.getElementById("menuTitle");
+const menuSubtitle = document.getElementById("menuSubtitle");
+const nameInput = document.getElementById("nameInput");
+const playBtn = document.getElementById("playBtn");
+const leaderboardEl = document.getElementById("leaderboard");
+const myMassEl = document.getElementById("myMass");
+const inviteBtn = document.getElementById("inviteBtn");
+const killfeedEl = document.getElementById("killfeed");
+const onboardingEl = document.getElementById("onboarding");
+const splitBtn = document.getElementById("splitBtn");
+const ejectBtn = document.getElementById("ejectBtn");
+
+const DEFAULT_WORLD = 4000;
+let state = { players: {}, food: [], viruses: [], pellets: [], leaderboard: [], killFeed: [], worldSize: DEFAULT_WORLD };
+let myId = null;
+let playing = false;
+let pendingStart = false;
+let currentName = "Guest";
+let lastMass = -1;
+let wasDead = false;
+let bestScore = 0;
+let audioMuted = false;
+let audioCtx = null;
+let shownKillKeys = new Set();
+let pointer = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener("resize", resize);
+resize();
+
+function sdk() {
+  return window.CrazyGames && window.CrazyGames.SDK ? window.CrazyGames.SDK : null;
+}
+const totalMass = (cells) => cells.reduce((s, c) => s + c.mass, 0);
+const radiusOf = (mass) => 10 + Math.sqrt(mass) * 3;
+
+// ---------- audio (synthesized, no external assets, respects CrazyGames mute) ----------
+function ensureAudio() {
+  if (!audioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) audioCtx = new Ctx();
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+}
+function beep(freq, durationMs, type = "sine", gain = 0.08) {
+  if (audioMuted || !audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.value = freq;
+  g.gain.value = gain;
+  osc.connect(g);
+  g.connect(audioCtx.destination);
+  osc.start();
+  g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + durationMs / 1000);
+  osc.stop(audioCtx.currentTime + durationMs / 1000);
+}
+const sfx = {
+  eat: () => beep(320 + Math.random() * 60, 70, "sine", 0.05),
+  split: () => beep(180, 90, "square", 0.07),
+  eject: () => beep(140, 60, "square", 0.05),
+  death: () => beep(90, 500, "sawtooth", 0.1),
+  killOther: () => beep(500, 150, "triangle", 0.06),
+};
+
+// ---------- menu / start flow ----------
+function showMenu(title, subtitle) {
+  menuTitle.textContent = title;
+  menuSubtitle.textContent = subtitle;
+  menu.style.display = "flex";
+}
+
+function startGame() {
+  if (playing) return;
+  if (!SERVER_OK) {
+    menuSubtitle.textContent = "Server not configured. Set SERVER_URL in config.js.";
+    return;
+  }
+  if (!socket.connected) {
+    // wait for the connection, then start automatically
+    pendingStart = true;
+    menuSubtitle.textContent = "Connecting to server…";
+    return;
+  }
+  ensureAudio();
+  currentName = nameInput.value.trim().slice(0, 12) || "Guest";
+  socket.emit("join", currentName);
+  lastMass = -1;
+  wasDead = false;
+  playing = true;
+  menu.style.display = "none";
+  onboardingEl.style.display = "block";
+  setTimeout(() => (onboardingEl.style.display = "none"), 6000);
+  const s = sdk();
+  if (s) {
+    s.game.gameplayStart();
+    s.game.updateRoom({ roomId: "global-arena", isJoinable: true, inviteParams: {} });
+    inviteBtn.style.display = "inline-block";
+  }
+}
+
+playBtn.addEventListener("click", startGame);
+nameInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") startGame();
+});
+
+inviteBtn.addEventListener("click", async () => {
+  const s = sdk();
+  if (!s) return;
+  const link = s.game.inviteLink({});
+  try {
+    await navigator.clipboard.writeText(link);
+    inviteBtn.textContent = "Link copied!";
+    setTimeout(() => (inviteBtn.textContent = "Invite friends"), 1500);
+  } catch (e) {
+    console.warn("Clipboard write failed:", e);
+  }
+});
+
+// ---------- split / eject ----------
+function doSplit() {
+  if (!playing) return;
+  socket.emit("split");
+  sfx.split();
+}
+function doEject() {
+  if (!playing) return;
+  socket.emit("eject");
+  sfx.eject();
+}
+window.addEventListener("keydown", (e) => {
+  if (e.target === nameInput) return; // don't hijack typing the name
+  if (e.code === "Space") {
+    e.preventDefault();
+    doSplit();
+  } else if (e.key === "w" || e.key === "W") {
+    doEject();
+  }
+});
+splitBtn.addEventListener("click", doSplit);
+ejectBtn.addEventListener("click", doEject);
+
+// ---------- networking ----------
+socket.on("connect", () => {
+  myId = socket.id;
+  if (pendingStart) {
+    pendingStart = false;
+    startGame();
+  }
+});
+
+socket.on("disconnect", () => {
+  if (playing) {
+    playing = false;
+    showMenu("Disconnected", "Lost connection to the server. Press Play to rejoin.");
+  }
+});
+
+socket.on("connect_error", () => {
+  if (menu.style.display !== "none" && !playing) {
+    menuSubtitle.textContent = "Can't reach the game server. Try again in a moment.";
+  }
+});
+
+socket.on("state", (s) => {
+  state = s;
+  renderLeaderboard();
+  renderKillFeed();
+});
+
+function renderLeaderboard() {
+  leaderboardEl.replaceChildren();
+  const title = document.createElement("b");
+  title.textContent = "Top Blobs";
+  leaderboardEl.appendChild(title);
+  state.leaderboard.forEach((p, i) => {
+    leaderboardEl.appendChild(document.createElement("br"));
+    // textContent (not innerHTML) so player names can't inject markup
+    leaderboardEl.appendChild(document.createTextNode(`${i + 1}. ${p.name} — ${p.mass}`));
+  });
+  const me = state.players[myId];
+  const mass = me && me.cells.length ? Math.round(totalMass(me.cells)) : 0;
+  myMassEl.textContent = me && me.cells.length ? `Mass: ${mass}` : "";
+}
+
+function renderKillFeed() {
+  for (const k of state.killFeed) {
+    const key = k.time + "|" + k.text;
+    if (shownKillKeys.has(key)) continue;
+    shownKillKeys.add(key);
+    const div = document.createElement("div");
+    div.textContent = k.text;
+    killfeedEl.appendChild(div);
+    if (playing && k.text.startsWith(currentName + " ate ")) sfx.killOther();
+    setTimeout(() => div.remove(), 4000);
+  }
+  if (shownKillKeys.size > 200) shownKillKeys.clear();
+}
+
+// ---------- input (mouse + touch) ----------
+window.addEventListener("mousemove", (e) => {
+  pointer.x = e.clientX;
+  pointer.y = e.clientY;
+});
+function onTouch(e) {
+  const t = e.touches[0];
+  if (!t) return;
+  pointer.x = t.clientX;
+  pointer.y = t.clientY;
+  e.preventDefault();
+}
+canvas.addEventListener("touchstart", onTouch, { passive: false });
+canvas.addEventListener("touchmove", onTouch, { passive: false });
+
+// ---------- rendering ----------
+function drawVirus(sx, sy, r) {
+  const spikes = 18;
+  ctx.beginPath();
+  for (let i = 0; i < spikes * 2; i++) {
+    const angle = (Math.PI * i) / spikes;
+    const rr = i % 2 === 0 ? r : r * 0.82;
+    const x = sx + Math.cos(angle) * rr;
+    const y = sy + Math.sin(angle) * rr;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = "#22c55e";
+  ctx.globalAlpha = 0.85;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = "#0f7a35";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+function drawMinimap() {
+  const size = 130;
+  const margin = 14;
+  const x0 = margin;
+  const y0 = canvas.height - size - margin;
+  const worldSize = state.worldSize || DEFAULT_WORLD;
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.fillRect(x0, y0, size, size);
+  ctx.strokeStyle = "rgba(255,255,255,0.25)";
+  ctx.strokeRect(x0, y0, size, size);
+  for (const id in state.players) {
+    const p = state.players[id];
+    if (!p.cells.length) continue;
+    const c = p.cells[0];
+    const mx = x0 + (c.x / worldSize) * size;
+    const my = y0 + (c.y / worldSize) * size;
+    ctx.fillStyle = id === myId ? "#facc15" : p.color;
+    ctx.beginPath();
+    ctx.arc(mx, my, id === myId ? 4 : 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function handleDeath() {
+  if (wasDead) return;
+  wasDead = true;
+  playing = false;
+  sfx.death();
+  saveBestScoreIfBetter(lastMass);
+  const s = sdk();
+  if (s) s.game.gameplayStop();
+  playBtn.textContent = "Play again";
+  showMenu("You were eaten!", `Mass reached ${Math.max(0, Math.round(lastMass))}. Best: ${bestScore}.`);
+  if (s) s.ad.requestAd("midgame").catch(() => {});
+}
+
+function gameLoop() {
+  requestAnimationFrame(gameLoop);
+
+  ctx.fillStyle = "#0b0e14";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!playing) return;
+
+  const me = state.players[myId];
+  if (!me) return;
+  if (me.cells.length === 0) {
+    handleDeath();
+    return;
+  }
+  wasDead = false;
+
+  const mass = totalMass(me.cells);
+  if (lastMass >= 0 && mass > lastMass + 0.5) sfx.eat();
+  lastMass = mass;
+
+  // camera follows the centre of our cells
+  const avgX = me.cells.reduce((s, c) => s + c.x, 0) / me.cells.length;
+  const avgY = me.cells.reduce((s, c) => s + c.y, 0) / me.cells.length;
+
+  // tell the server where we want to steer (world coordinates)
+  socket.emit("input", {
+    x: avgX + (pointer.x - canvas.width / 2),
+    y: avgY + (pointer.y - canvas.height / 2),
+  });
+
+  const camX = avgX - canvas.width / 2;
+  const camY = avgY - canvas.height / 2;
+
+  // background grid
+  ctx.strokeStyle = "#1a2130";
+  ctx.lineWidth = 1;
+  const gridSize = 100;
+  const offX = ((camX % gridSize) + gridSize) % gridSize;
+  const offY = ((camY % gridSize) + gridSize) % gridSize;
+  for (let x = -offX; x < canvas.width; x += gridSize) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, canvas.height);
+    ctx.stroke();
+  }
+  for (let y = -offY; y < canvas.height; y += gridSize) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(canvas.width, y);
+    ctx.stroke();
+  }
+
+  const onScreen = (sx, sy, pad) =>
+    sx > -pad && sx < canvas.width + pad && sy > -pad && sy < canvas.height + pad;
+
+  // food
+  ctx.fillStyle = "#4ade80";
+  for (const f of state.food) {
+    const sx = f.x - camX;
+    const sy = f.y - camY;
+    if (!onScreen(sx, sy, 20)) continue;
+    ctx.beginPath();
+    ctx.arc(sx, sy, f.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // ejected pellets
+  for (const pl of state.pellets) {
+    const sx = pl.x - camX;
+    const sy = pl.y - camY;
+    if (!onScreen(sx, sy, 20)) continue;
+    ctx.fillStyle = pl.color;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // viruses
+  for (const v of state.viruses) {
+    const sx = v.x - camX;
+    const sy = v.y - camY;
+    const r = radiusOf(v.mass);
+    if (!onScreen(sx, sy, r + 20)) continue;
+    drawVirus(sx, sy, r);
+  }
+
+  // all cells, largest first so smaller blobs draw on top
+  const allCells = [];
+  for (const id in state.players) {
+    const p = state.players[id];
+    for (const c of p.cells) allCells.push({ id, p, c });
+  }
+  allCells.sort((a, b) => b.c.mass - a.c.mass);
+
+  for (const { id, p, c } of allCells) {
+    const sx = c.x - camX;
+    const sy = c.y - camY;
+    const r = radiusOf(c.mass);
+    if (!onScreen(sx, sy, r + 50)) continue;
+
+    const grad = ctx.createRadialGradient(sx - r * 0.3, sy - r * 0.3, r * 0.1, sx, sy, r);
+    grad.addColorStop(0, "#ffffff44");
+    grad.addColorStop(1, p.color);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (id === myId) {
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  // one name label per player, on their biggest cell
+  ctx.fillStyle = "#fff";
+  ctx.font = "14px sans-serif";
+  ctx.textAlign = "center";
+  for (const id in state.players) {
+    const p = state.players[id];
+    if (!p.cells.length) continue;
+    const biggest = p.cells.reduce((a, b) => (b.mass > a.mass ? b : a));
+    ctx.fillText(p.name, biggest.x - camX, biggest.y - camY - radiusOf(biggest.mass) - 8);
+  }
+
+  drawMinimap();
+}
+gameLoop();
+
+// ---------- CrazyGames SDK ----------
+function applySettings(settings) {
+  audioMuted = !!(settings && settings.muteAudio);
+}
+
+window.addEventListener("load", async () => {
+  const s = sdk();
+  if (s) {
+    s.game.loadingStart();
+    try {
+      await s.init();
+    } catch (e) {
+      console.warn("CrazyGames SDK init failed (fine outside crazygames.com):", e);
+    }
+    applySettings(s.game.settings);
+    s.game.addSettingsChangeListener(applySettings);
+  }
+  loadBestScore();
+  if (bestScore > 0) menuSubtitle.textContent = `Best: ${bestScore}. Eat orbs, eat smaller blobs, avoid bigger ones.`;
+  if (s) {
+    s.game.loadingStop();
+    if (s.game.isInstantMultiplayer) startGame();
+    s.game.addJoinRoomListener(() => {
+      if (!playing) startGame();
+    });
+  }
+});
+
+// ---------- personal best (CrazyGames Data module, localStorage fallback) ----------
+function loadBestScore() {
+  const s = sdk();
+  const raw = s ? s.data.getItem("bestScore") : localStorage.getItem("bestScore");
+  bestScore = raw ? parseInt(raw, 10) || 0 : 0;
+}
+function saveBestScoreIfBetter(mass) {
+  const rounded = Math.round(mass);
+  if (rounded <= bestScore) return;
+  bestScore = rounded;
+  const s = sdk();
+  if (s) s.data.setItem("bestScore", String(bestScore));
+  else localStorage.setItem("bestScore", String(bestScore));
+}
+
+</script>
+</body>
+</html>

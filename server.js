@@ -1,0 +1,329 @@
+const express = require("express");
+const http = require("http");
+const { Server } = require("socket.io");
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, { cors: { origin: "*" } });
+
+// ---------- Config ----------
+// (env overrides only matter for local smoke-testing; defaults are unaffected in production)
+const WORLD_SIZE = Number(process.env.BC_WORLD_SIZE) || 4000;
+const FOOD_COUNT = Number(process.env.BC_FOOD_COUNT) || 350;
+const VIRUS_COUNT = 16;
+const TICK_MS = 50; // 20 ticks/sec
+const BASE_SPEED = 4.4;
+const START_MASS = Number(process.env.BC_START_MASS) || 20;
+const EAT_MASS_RATIO = 1.15; // must be 15% bigger to eat someone
+const MAX_CELLS_PER_PLAYER = 8;
+const SPLIT_MIN_MASS = Number(process.env.BC_SPLIT_MIN_MASS) || 36; // a cell needs this much mass to be allowed to split
+const SPLIT_SPEED = 13;
+const SPLIT_VELOCITY_DECAY = 0.9;
+const MERGE_COOLDOWN_MS = 15000;
+const EJECT_MIN_MASS = Number(process.env.BC_EJECT_MIN_MASS) || 32;
+const EJECT_COST = 16;
+const EJECT_MASS_VALUE = 12;
+const EJECT_SPEED = 16;
+const VIRUS_MASS = 110;
+const VIRUS_POP_RATIO = 1.15; // cell must be this much bigger (radius-wise) than virus to pop it
+const KILL_FEED_TTL_MS = 6000;
+
+function sanitizeName(name) {
+  const clean = String(name ?? "").replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 12);
+  return clean || "Guest";
+}
+function radiusOf(mass) {
+  return 10 + Math.sqrt(mass) * 3;
+}
+function randPos() {
+  return { x: Math.random() * WORLD_SIZE, y: Math.random() * WORLD_SIZE };
+}
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+function unitDir(dx, dy) {
+  const d = Math.hypot(dx, dy);
+  if (d < 1) {
+    const angle = Math.random() * Math.PI * 2;
+    return { ux: Math.cos(angle), uy: Math.sin(angle) };
+  }
+  return { ux: dx / d, uy: dy / d };
+}
+let cellIdCounter = 1;
+function nextCellId() {
+  return cellIdCounter++;
+}
+
+// ---------- World state ----------
+let players = {}; // socket.id -> { name, color, cells:[...], targetX, targetY }
+let food = [];
+let viruses = [];
+let pellets = []; // ejected mass, edible by anyone
+let killFeed = []; // { text, time }
+
+function spawnFood(n) {
+  for (let i = 0; i < n; i++) {
+    const p = randPos();
+    food.push({ x: p.x, y: p.y, r: 5 });
+  }
+}
+function spawnVirus() {
+  const p = randPos();
+  viruses.push({ x: p.x, y: p.y, mass: VIRUS_MASS });
+}
+spawnFood(FOOD_COUNT);
+for (let i = 0; i < VIRUS_COUNT; i++) spawnVirus();
+
+function newCell(x, y, mass, vx = 0, vy = 0) {
+  return { id: nextCellId(), x, y, mass, vx, vy, spawnTime: Date.now() };
+}
+
+function newPlayer(name) {
+  const p = randPos();
+  return {
+    name: sanitizeName(name),
+    color: `hsl(${Math.floor(Math.random() * 360)},70%,55%)`,
+    cells: [newCell(p.x, p.y, START_MASS)],
+    targetX: p.x,
+    targetY: p.y,
+  };
+}
+
+function totalMass(player) {
+  return player.cells.reduce((s, c) => s + c.mass, 0);
+}
+
+function addKill(text) {
+  killFeed.push({ text, time: Date.now() });
+  if (killFeed.length > 30) killFeed.shift();
+}
+
+// ---------- Socket handling ----------
+io.on("connection", (socket) => {
+  socket.on("join", (name) => {
+    const existing = players[socket.id];
+    // ignore a second join while the current blob is still alive
+    if (existing && existing.cells.length > 0) return;
+    players[socket.id] = newPlayer(name);
+  });
+
+  socket.on("input", (data) => {
+    const p = players[socket.id];
+    if (!p || p.cells.length === 0) return;
+    if (!data || !Number.isFinite(data.x) || !Number.isFinite(data.y)) return;
+    p.targetX = data.x;
+    p.targetY = data.y;
+  });
+
+  socket.on("split", () => {
+    const p = players[socket.id];
+    if (!p || p.cells.length === 0) return;
+    const room = MAX_CELLS_PER_PLAYER - p.cells.length;
+    if (room <= 0) return;
+    const splittable = p.cells.filter((c) => c.mass >= SPLIT_MIN_MASS).slice(0, room);
+    for (const c of splittable) {
+      const { ux, uy } = unitDir(p.targetX - c.x, p.targetY - c.y);
+      const newMass = c.mass / 2;
+      c.mass = newMass;
+      const nc = newCell(c.x + ux * 5, c.y + uy * 5, newMass, ux * SPLIT_SPEED, uy * SPLIT_SPEED);
+      p.cells.push(nc);
+    }
+  });
+
+  socket.on("eject", () => {
+    const p = players[socket.id];
+    if (!p || p.cells.length === 0) return;
+    for (const c of p.cells) {
+      if (c.mass < EJECT_MIN_MASS) continue;
+      const { ux, uy } = unitDir(p.targetX - c.x, p.targetY - c.y);
+      c.mass -= EJECT_COST;
+      pellets.push({
+        x: c.x + ux * (radiusOf(c.mass) + 6),
+        y: c.y + uy * (radiusOf(c.mass) + 6),
+        vx: ux * EJECT_SPEED,
+        vy: uy * EJECT_SPEED,
+        mass: EJECT_MASS_VALUE,
+        color: p.color,
+      });
+    }
+  });
+
+  socket.on("disconnect", () => {
+    delete players[socket.id];
+  });
+});
+
+// ---------- Game loop ----------
+function tick() {
+  const now = Date.now();
+
+  // ----- move player cells -----
+  for (const id in players) {
+    const p = players[id];
+    for (const c of p.cells) {
+      const dx = p.targetX - c.x;
+      const dy = p.targetY - c.y;
+      const dd = Math.hypot(dx, dy);
+      const speed = Math.max(0.8, BASE_SPEED - Math.sqrt(c.mass) * 0.14);
+      if (dd > 1) {
+        c.x += (dx / dd) * speed;
+        c.y += (dy / dd) * speed;
+      }
+      // split momentum, decaying each tick
+      if (Math.abs(c.vx) > 0.05 || Math.abs(c.vy) > 0.05) {
+        c.x += c.vx;
+        c.y += c.vy;
+        c.vx *= SPLIT_VELOCITY_DECAY;
+        c.vy *= SPLIT_VELOCITY_DECAY;
+      }
+      c.x = Math.max(0, Math.min(WORLD_SIZE, c.x));
+      c.y = Math.max(0, Math.min(WORLD_SIZE, c.y));
+    }
+  }
+
+  // ----- move pellets -----
+  for (const pl of pellets) {
+    pl.x += pl.vx;
+    pl.y += pl.vy;
+    pl.vx *= 0.92;
+    pl.vy *= 0.92;
+    pl.x = Math.max(0, Math.min(WORLD_SIZE, pl.x));
+    pl.y = Math.max(0, Math.min(WORLD_SIZE, pl.y));
+  }
+
+  // ----- eat food -----
+  for (const id in players) {
+    const p = players[id];
+    for (const c of p.cells) {
+      const r = radiusOf(c.mass);
+      for (let i = food.length - 1; i >= 0; i--) {
+        const f = food[i];
+        if (dist(c, f) < r) {
+          c.mass += 1;
+          food.splice(i, 1);
+        }
+      }
+    }
+  }
+  if (food.length < FOOD_COUNT) spawnFood(FOOD_COUNT - food.length);
+
+  // ----- eat pellets -----
+  for (const id in players) {
+    const p = players[id];
+    for (const c of p.cells) {
+      const r = radiusOf(c.mass);
+      for (let i = pellets.length - 1; i >= 0; i--) {
+        const pl = pellets[i];
+        if (dist(c, pl) < r) {
+          c.mass += pl.mass;
+          pellets.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  // ----- viruses: pop big cells that touch them -----
+  for (const id in players) {
+    const p = players[id];
+    for (let ci = p.cells.length - 1; ci >= 0; ci--) {
+      const c = p.cells[ci];
+      const r = radiusOf(c.mass);
+      for (let vi = viruses.length - 1; vi >= 0; vi--) {
+        const v = viruses[vi];
+        const vr = radiusOf(v.mass);
+        if (r < vr * VIRUS_POP_RATIO) continue;
+        if (dist(c, v) >= r) continue;
+
+        // pop: split this cell into several pieces, consuming the virus
+        const room = MAX_CELLS_PER_PLAYER - p.cells.length + 1; // +1 since c itself is being replaced
+        const pieces = Math.max(2, Math.min(5, room));
+        const totalMassAfter = c.mass + v.mass;
+        const pieceMass = totalMassAfter / pieces;
+        p.cells.splice(ci, 1);
+        for (let k = 0; k < pieces; k++) {
+          const angle = (Math.PI * 2 * k) / pieces + Math.random() * 0.3;
+          const vx = Math.cos(angle) * SPLIT_SPEED;
+          const vy = Math.sin(angle) * SPLIT_SPEED;
+          p.cells.push(newCell(c.x, c.y, pieceMass, vx, vy));
+        }
+        viruses.splice(vi, 1);
+        spawnVirus();
+        break; // this cell is gone, move to next cell
+      }
+    }
+  }
+
+  // ----- player vs player cell eating -----
+  const ids = Object.keys(players);
+  for (let i = 0; i < ids.length; i++) {
+    const a = players[ids[i]];
+    for (let j = 0; j < ids.length; j++) {
+      if (i === j) continue;
+      const b = players[ids[j]];
+      for (let ai = a.cells.length - 1; ai >= 0; ai--) {
+        const ca = a.cells[ai];
+        if (!ca) continue;
+        const ra = radiusOf(ca.mass);
+        for (let bi = b.cells.length - 1; bi >= 0; bi--) {
+          const cb = b.cells[bi];
+          if (!cb) continue;
+          if (ca.mass <= cb.mass * EAT_MASS_RATIO) continue;
+          const rb = radiusOf(cb.mass);
+          if (dist(ca, cb) < ra - rb * 0.3) {
+            ca.mass += cb.mass;
+            b.cells.splice(bi, 1);
+            if (b.cells.length === 0) {
+              addKill(`${a.name} ate ${b.name}`);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ----- same-player cell merging -----
+  for (const id in players) {
+    const p = players[id];
+    for (let i = p.cells.length - 1; i >= 0; i--) {
+      const c1 = p.cells[i];
+      if (!c1) continue;
+      for (let j = i - 1; j >= 0; j--) {
+        const c2 = p.cells[j];
+        if (!c2) continue;
+        const readyToMerge =
+          now - c1.spawnTime > MERGE_COOLDOWN_MS && now - c2.spawnTime > MERGE_COOLDOWN_MS;
+        if (!readyToMerge) continue;
+        const r1 = radiusOf(c1.mass);
+        const r2 = radiusOf(c2.mass);
+        if (dist(c1, c2) < Math.max(r1, r2) * 0.6) {
+          c2.mass += c1.mass;
+          c2.x = (c1.x + c2.x) / 2;
+          c2.y = (c1.y + c2.y) / 2;
+          c2.spawnTime = Math.min(c1.spawnTime, c2.spawnTime);
+          p.cells.splice(i, 1);
+          break;
+        }
+      }
+    }
+  }
+
+  // ----- prune old kill feed entries -----
+  killFeed = killFeed.filter((k) => now - k.time < KILL_FEED_TTL_MS);
+
+  // ----- leaderboard -----
+  const leaderboard = Object.values(players)
+    .filter((p) => p.cells.length > 0)
+    .map((p) => ({ name: p.name, mass: Math.round(totalMass(p)) }))
+    .sort((a, b) => b.mass - a.mass)
+    .slice(0, 5);
+
+  io.emit("state", { players, food, viruses, pellets, leaderboard, killFeed, worldSize: WORLD_SIZE });
+}
+
+setInterval(tick, TICK_MS);
+
+app.get("/", (req, res) => res.send("Blob Clash server is running."));
+app.get("/health", (req, res) => res.json({ ok: true, players: Object.keys(players).length }));
+
+const PORT = process.env.PORT || 3001;
+server.listen(PORT, () => console.log("Blob Clash server listening on port", PORT));

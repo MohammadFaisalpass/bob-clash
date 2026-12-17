@@ -1,9 +1,20 @@
-# Blob Clash
+# Blob Clash server
 
-Multiplayer .io game.
+Node.js + Socket.io multiplayer server for the Blob Clash client.
 
-- `index.html`: the game client (static site, served from the repo root)
-- `server/`: the Node.js + Socket.io multiplayer server
+## Run locally
+    npm install
+    npm start          # listens on http://localhost:3001
 
-Client: Render Static Site (publish path `.`), connects to https://blob-clash-server.onrender.com
-Server: Render Web Service (root directory `server`, start `npm start`, health check `/health`)
+Quick check: open http://localhost:3001/health
+
+## Deploy
+Any Node host works (Railway, Render, Fly.io). Set the start command to `npm start`.
+The server reads `PORT` from the environment.
+
+Optional tuning via env vars: BC_WORLD_SIZE, BC_FOOD_COUNT, BC_START_MASS,
+BC_SPLIT_MIN_MASS, BC_EJECT_MIN_MASS.
+
+## Client
+Edit `client/config.js` and set `SERVER_URL` to your deployed server URL
+(e.g. https://blob-clash-server.up.railway.app), then upload the client folder.

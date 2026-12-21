@@ -71,9 +71,6 @@ function spawnVirus() {
   const p = randPos();
   viruses.push({ x: p.x, y: p.y, mass: VIRUS_MASS });
 }
-spawnFood(FOOD_COUNT);
-for (let i = 0; i < VIRUS_COUNT; i++) spawnVirus();
-
 function newCell(x, y, mass, vx = 0, vy = 0) {
   return { id: nextCellId(), x, y, mass, vx, vy, spawnTime: Date.now() };
 }
@@ -98,66 +95,156 @@ function addKill(text) {
   if (killFeed.length > 30) killFeed.shift();
 }
 
-// ---------- Socket handling ----------
-io.on("connection", (socket) => {
-  socket.on("join", (name) => {
-    const existing = players[socket.id];
-    // ignore a second join while the current blob is still alive
-    if (existing && existing.cells.length > 0) return;
+// ---------- Rooms ----------
+// Each room has its own world. The globals below always point at the
+// "current" room while withRoom() runs, so the game logic stays the same.
+const rooms = new Map();
+let curRoom = null;
+const MAX_PLAYERS_PER_ROOM = 30;
+const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O/1/I to avoid confusion
+
+function makeCode() {
+  let code;
+  do {
+    code = Array.from({ length: 5 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join("");
+  } while (rooms.has(code));
+  return code;
+}
+
+function withRoom(room, fn) {
+  curRoom = room;
+  players = room.players;
+  food = room.food;
+  viruses = room.viruses;
+  pellets = room.pellets;
+  killFeed = room.killFeed;
+  const result = fn();
+  room.food = food;
+  room.viruses = viruses;
+  room.pellets = pellets;
+  room.killFeed = killFeed;
+  return result;
+}
+
+function createRoomObj(code, isPublic) {
+  const room = { code, isPublic, players: {}, food: [], viruses: [], pellets: [], killFeed: [] };
+  rooms.set(code, room);
+  withRoom(room, () => {
+    spawnFood(FOOD_COUNT);
+    for (let i = 0; i < VIRUS_COUNT; i++) spawnVirus();
+  });
+  return room;
+}
+createRoomObj("PUBLIC", true);
+
+function leaveRoom(socket) {
+  const code = socket.data.room;
+  if (!code) return;
+  const room = rooms.get(code);
+  socket.leave(code);
+  socket.data.room = null;
+  if (!room) return;
+  withRoom(room, () => {
+    delete players[socket.id];
+  });
+  if (!room.isPublic && Object.keys(room.players).length === 0) rooms.delete(code);
+}
+
+function joinRoom(socket, room, name) {
+  // already alive in this room: ignore the duplicate join
+  if (socket.data.room === room.code && room.players[socket.id] && room.players[socket.id].cells.length > 0) {
+    return { ok: true, code: room.code };
+  }
+  if (Object.keys(room.players).length >= MAX_PLAYERS_PER_ROOM) {
+    return { ok: false, error: "This room is full." };
+  }
+  leaveRoom(socket);
+  socket.join(room.code);
+  socket.data.room = room.code;
+  withRoom(room, () => {
     players[socket.id] = newPlayer(name);
   });
+  return { ok: true, code: room.code };
+}
 
-  socket.on("leave", () => {
-    delete players[socket.id];
-  });
-  socket.on("input", (data) => {
-    const p = players[socket.id];
-    if (!p || p.cells.length === 0) return;
-    if (!data || !Number.isFinite(data.x) || !Number.isFinite(data.y)) return;
-    p.targetX = data.x;
-    p.targetY = data.y;
-  });
+function act(socket, fn) {
+  const room = rooms.get(socket.data.room);
+  if (!room) return;
+  withRoom(room, fn);
+}
 
-  socket.on("split", () => {
-    const p = players[socket.id];
-    if (!p || p.cells.length === 0) return;
-    const room = MAX_CELLS_PER_PLAYER - p.cells.length;
-    if (room <= 0) return;
-    const splittable = p.cells.filter((c) => c.mass >= SPLIT_MIN_MASS).slice(0, room);
-    for (const c of splittable) {
-      const { ux, uy } = unitDir(p.targetX - c.x, p.targetY - c.y);
-      const newMass = c.mass / 2;
-      c.mass = newMass;
-      const nc = newCell(c.x + ux * 5, c.y + uy * 5, newMass, ux * SPLIT_SPEED, uy * SPLIT_SPEED);
-      p.cells.push(nc);
-    }
+// ---------- Socket handling ----------
+io.on("connection", (socket) => {
+  // join a room by code; no code = the public Quick Play room
+  socket.on("join", (payload, ack) => {
+    const name = typeof payload === "string" ? payload : payload && payload.name;
+    const code = String((payload && payload.code) || "PUBLIC").toUpperCase().trim();
+    const room = rooms.get(code);
+    if (!room) return ack && ack({ ok: false, error: "Room not found. Check the code." });
+    ack && ack(joinRoom(socket, room, name));
   });
 
-  socket.on("eject", () => {
-    const p = players[socket.id];
-    if (!p || p.cells.length === 0) return;
-    for (const c of p.cells) {
-      if (c.mass < EJECT_MIN_MASS) continue;
-      const { ux, uy } = unitDir(p.targetX - c.x, p.targetY - c.y);
-      c.mass -= EJECT_COST;
-      pellets.push({
-        x: c.x + ux * (radiusOf(c.mass) + 6),
-        y: c.y + uy * (radiusOf(c.mass) + 6),
-        vx: ux * EJECT_SPEED,
-        vy: uy * EJECT_SPEED,
-        mass: EJECT_MASS_VALUE,
-        color: p.color,
-      });
-    }
+  // create a private room with a unique code and join it
+  socket.on("createRoom", (payload, ack) => {
+    const name = typeof payload === "string" ? payload : payload && payload.name;
+    const room = createRoomObj(makeCode(), false);
+    ack && ack(joinRoom(socket, room, name));
   });
 
-  socket.on("disconnect", () => {
-    delete players[socket.id];
-  });
+  socket.on("leave", () => leaveRoom(socket));
+
+  socket.on("input", (data) =>
+    act(socket, () => {
+      const p = players[socket.id];
+      if (!p || p.cells.length === 0) return;
+      if (!data || !Number.isFinite(data.x) || !Number.isFinite(data.y)) return;
+      p.targetX = data.x;
+      p.targetY = data.y;
+    })
+  );
+
+  socket.on("split", () =>
+    act(socket, () => {
+      const p = players[socket.id];
+      if (!p || p.cells.length === 0) return;
+      const room = MAX_CELLS_PER_PLAYER - p.cells.length;
+      if (room <= 0) return;
+      const splittable = p.cells.filter((c) => c.mass >= SPLIT_MIN_MASS).slice(0, room);
+      for (const c of splittable) {
+        const { ux, uy } = unitDir(p.targetX - c.x, p.targetY - c.y);
+        const newMass = c.mass / 2;
+        c.mass = newMass;
+        const nc = newCell(c.x + ux * 5, c.y + uy * 5, newMass, ux * SPLIT_SPEED, uy * SPLIT_SPEED);
+        p.cells.push(nc);
+      }
+    })
+  );
+
+  socket.on("eject", () =>
+    act(socket, () => {
+      const p = players[socket.id];
+      if (!p || p.cells.length === 0) return;
+      for (const c of p.cells) {
+        if (c.mass < EJECT_MIN_MASS) continue;
+        const { ux, uy } = unitDir(p.targetX - c.x, p.targetY - c.y);
+        c.mass -= EJECT_COST;
+        pellets.push({
+          x: c.x + ux * (radiusOf(c.mass) + 6),
+          y: c.y + uy * (radiusOf(c.mass) + 6),
+          vx: ux * EJECT_SPEED,
+          vy: uy * EJECT_SPEED,
+          mass: EJECT_MASS_VALUE,
+          color: p.color,
+        });
+      }
+    })
+  );
+
+  socket.on("disconnect", () => leaveRoom(socket));
 });
 
 // ---------- Game loop ----------
-function tick() {
+function tickWorld() {
   const now = Date.now();
 
   // ----- move player cells -----
@@ -320,13 +407,22 @@ function tick() {
     .sort((a, b) => b.mass - a.mass)
     .slice(0, 5);
 
-  io.emit("state", { players, food, viruses, pellets, leaderboard, killFeed, worldSize: WORLD_SIZE });
+  io.to(curRoom.code).emit("state", { players, food, viruses, pellets, leaderboard, killFeed, worldSize: WORLD_SIZE });
 }
 
+function tick() {
+  // run the simulation once for every room, each with its own world
+  for (const room of rooms.values()) withRoom(room, tickWorld);
+}
 setInterval(tick, TICK_MS);
 
+
 app.get("/", (req, res) => res.send("Blob Clash server is running."));
-app.get("/health", (req, res) => res.json({ ok: true, players: Object.keys(players).length }));
+app.get("/health", (req, res) => {
+  let total = 0;
+  for (const r of rooms.values()) total += Object.keys(r.players).length;
+  res.json({ ok: true, rooms: rooms.size, players: total });
+});
 
 const PORT = process.env.PORT || 3001;
 server.listen(PORT, () => console.log("Blob Clash server listening on port", PORT));

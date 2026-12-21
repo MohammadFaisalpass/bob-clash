@@ -252,6 +252,15 @@ html, body {
 .optRow input[type=range] { width:140px; accent-color:#00e5ff; }
 body.no-anim *, body.no-anim *::before, body.no-anim *::after { animation:none !important; transition:none !important; }
 
+#roomCode { font-weight:800; color:#00e5ff; margin-bottom:6px; letter-spacing:.06em; }
+.roomRow { display:flex; gap:8px; align-items:center; justify-content:center; flex-wrap:wrap; margin-top:4px; }
+#codeInput {
+  padding:9px 14px; border-radius:999px; border:3px solid #00e5ff; background:rgba(255,255,255,.12);
+  color:#fff; width:150px; text-align:center; font:700 15px system-ui; text-transform:uppercase; letter-spacing:.15em; outline:none;
+}
+#codeInput:focus { border-color:#ff3cac; }
+.roomRow .chip { border:2px solid #fff; }
+
 </style>
 </head>
 <body>
@@ -261,6 +270,11 @@ body.no-anim *, body.no-anim *::before, body.no-anim *::after { animation:none !
     <p id="menuSubtitle">Eat orbs, eat smaller blobs, avoid bigger ones.</p>
     <input id="nameInput" maxlength="12" placeholder="Enter your name" autocomplete="off" />
     <button id="playBtn">PLAY</button>
+    <div class="roomRow">
+      <input id="codeInput" maxlength="5" placeholder="Room code" autocomplete="off" />
+      <button id="joinCodeBtn" class="chip c4">Join</button>
+      <button id="createBtn" class="chip c3">➕ Create room</button>
+    </div>
     <div class="chips">
       <button class="chip c1" id="howBtn">❓ How to play</button>
       <button class="chip c2" id="lbBtn">🏆 Leaderboard</button>
@@ -288,6 +302,7 @@ body.no-anim *, body.no-anim *::before, body.no-anim *::after { animation:none !
   </div>
 
   <div id="hud">
+    <div id="roomCode"></div>
     <div id="leaderboard"></div>
     <div id="myMass"></div>
     <button id="inviteBtn" style="display:none;">Invite friends</button>
@@ -345,6 +360,8 @@ const playBtn = document.getElementById("playBtn");
 const leaderboardEl = document.getElementById("leaderboard");
 const myMassEl = document.getElementById("myMass");
 const inviteBtn = document.getElementById("inviteBtn");
+const roomCodeEl = document.getElementById("roomCode");
+const codeInput = document.getElementById("codeInput");
 const killfeedEl = document.getElementById("killfeed");
 const onboardingEl = document.getElementById("onboarding");
 const splitBtn = document.getElementById("splitBtn");
@@ -354,7 +371,8 @@ const DEFAULT_WORLD = 4000;
 let state = { players: {}, food: [], viruses: [], pellets: [], leaderboard: [], killFeed: [], worldSize: DEFAULT_WORLD };
 let myId = null;
 let playing = false;
-let pendingStart = false;
+let pendingStart = null;
+let currentRoom = null;
 let currentName = "Guest";
 let lastMass = -1;
 let wasDead = false;
@@ -674,53 +692,79 @@ function showMenu(title, subtitle) {
   menu.style.display = "flex";
 }
 
-function startGame() {
+function enterRoom(mode, code) {
+  // mode: "quick" (public room), "create" (new private room), "code" (join by code)
   if (playing) return;
   if (!SERVER_OK) {
     menuSubtitle.textContent = "Server not configured. Set SERVER_URL in config.js.";
     return;
   }
   if (!socket.connected) {
-    // wait for the connection, then start automatically
-    pendingStart = true;
+    pendingStart = { mode, code };
     menuSubtitle.textContent = "Connecting to server…";
     return;
   }
   ensureAudio();
   currentName = nameInput.value.trim().slice(0, 12) || "Guest";
-  socket.emit("join", currentName);
+  const done = (res) => {
+    if (!res || !res.ok) {
+      menuSubtitle.textContent = (res && res.error) || "Could not join. Try again.";
+      return;
+    }
+    onJoined(res.code);
+  };
+  if (mode === "create") {
+    socket.emit("createRoom", { name: currentName }, done);
+  } else {
+    socket.emit("join", { name: currentName, code: mode === "code" ? code : "" }, done);
+  }
+}
+
+function onJoined(code) {
+  currentRoom = code;
   lastMass = -1;
   wasDead = false;
-  milestoneIdx = 0;
   runStats = { eats: 0, splits: 0, start: Date.now(), maxMass: 0, predator: false, dethrone: false };
   runDone = new Set();
   crownId = null;
   lastCrownName = null;
+  milestoneIdx = 0;
   floaters = [];
   toast = null;
-  leaveBtn.style.display = "block";
-  setPaused(false);
   playing = true;
   menu.style.display = "none";
+  leaveBtn.style.display = "block";
+  setPaused(false);
   onboardingEl.style.display = "block";
   setTimeout(() => (onboardingEl.style.display = "none"), 6000);
+  roomCodeEl.textContent = code === "PUBLIC" ? "Quick Play" : "Room: " + code;
+  inviteBtn.style.display = code === "PUBLIC" ? "none" : "inline-block";
   const s = sdk();
   if (s) {
     s.game.gameplayStart();
-    s.game.updateRoom({ roomId: "global-arena", isJoinable: true, inviteParams: {} });
-    inviteBtn.style.display = "inline-block";
+    s.game.updateRoom({ roomId: code, isJoinable: code !== "PUBLIC", inviteParams: { room: code } });
   }
 }
 
+function startGame() {
+  enterRoom("quick", "");
+}
+
 playBtn.addEventListener("click", startGame);
+document.getElementById("createBtn").addEventListener("click", () => enterRoom("create", ""));
+document.getElementById("joinCodeBtn").addEventListener("click", () => enterRoom("code", codeInput.value.trim().toUpperCase()));
+codeInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") enterRoom("code", codeInput.value.trim().toUpperCase());
+});
 nameInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") startGame();
 });
 
 inviteBtn.addEventListener("click", async () => {
   const s = sdk();
-  if (!s) return;
-  const link = s.game.inviteLink({});
+  const link = currentRoom && currentRoom !== "PUBLIC"
+    ? location.origin + location.pathname + "?room=" + currentRoom
+    : s ? s.game.inviteLink({}) : location.href;
   try {
     await navigator.clipboard.writeText(link);
     inviteBtn.textContent = "Link copied!";
@@ -772,8 +816,16 @@ function setPaused(v) {
 function leaveGame() {
   if (!playing) return;
   setPaused(false);
+  closePanel();
   socket.emit("leave");
   playing = false;
+  // clear everything from the run so the menu opens fresh
+  state = { ...state, players: {}, food: state.food, viruses: state.viruses, pellets: [] };
+  particles = [];
+  floaters = [];
+  toast = null;
+  crownId = null;
+  lastCrownName = null;
   leaveBtn.style.display = "none";
   playBtn.textContent = "Play";
   const s = sdk();
@@ -814,8 +866,9 @@ ejectBtn.addEventListener("click", doEject);
 socket.on("connect", () => {
   myId = socket.id;
   if (pendingStart) {
-    pendingStart = false;
-    startGame();
+    const p = pendingStart;
+    pendingStart = null;
+    enterRoom(p.mode, p.code);
   }
 });
 
@@ -1162,6 +1215,11 @@ window.addEventListener("load", async () => {
   loadBestScore();
   loadMissions();
   loadSettings();
+  const urlRoom = new URLSearchParams(location.search).get("room");
+  if (urlRoom) {
+    codeInput.value = urlRoom.toUpperCase();
+    enterRoom("code", urlRoom.toUpperCase());
+  }
   if (bestScore > 0) menuSubtitle.textContent = `Best: ${bestScore}. Eat orbs, eat smaller blobs, avoid bigger ones.`;
   if (s) {
     s.game.loadingStop();

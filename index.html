@@ -279,14 +279,14 @@ const DEATH_LINES = [
   "Too big to dodge, too small to fight.",
 ];
 const leaveBtn = document.createElement("button");
-leaveBtn.textContent = "Leave (Esc)";
+leaveBtn.textContent = "Menu (Esc)";
 Object.assign(leaveBtn.style, {
   position: "fixed", top: "14px", right: "14px", zIndex: "20", display: "none",
   padding: "8px 14px", border: "none", borderRadius: "8px",
   background: "rgba(0,0,0,0.55)", color: "#fff", font: "600 14px sans-serif", cursor: "pointer",
 });
 document.body.appendChild(leaveBtn);
-leaveBtn.addEventListener("click", leaveGame);
+leaveBtn.addEventListener("click", () => setPaused(true));
 
 function resize() {
   canvas.width = window.innerWidth;
@@ -358,6 +358,7 @@ function startGame() {
   floaters = [];
   toast = null;
   leaveBtn.style.display = "block";
+  setPaused(false);
   playing = true;
   menu.style.display = "none";
   onboardingEl.style.display = "block";
@@ -388,9 +389,48 @@ inviteBtn.addEventListener("click", async () => {
   }
 });
 
-// ---------- leave game (back to menu) ----------
+// ---------- pause menu + leave game ----------
+let paused = false;
+function makeBtn(label, onClick) {
+  const b = document.createElement("button");
+  b.textContent = label;
+  Object.assign(b.style, {
+    display: "block", width: "100%", margin: "8px 0", padding: "10px 14px",
+    border: "none", borderRadius: "8px", background: "#facc15", color: "#111",
+    font: "bold 15px sans-serif", cursor: "pointer",
+  });
+  b.addEventListener("click", onClick);
+  return b;
+}
+const pauseEl = document.createElement("div");
+Object.assign(pauseEl.style, {
+  position: "fixed", inset: "0", display: "none", alignItems: "center",
+  justifyContent: "center", background: "rgba(0,0,0,0.55)", zIndex: "30",
+});
+const pausePanel = document.createElement("div");
+Object.assign(pausePanel.style, {
+  background: "#141a26", color: "#fff", padding: "24px 30px", borderRadius: "14px",
+  textAlign: "center", font: "16px sans-serif", minWidth: "240px",
+  boxShadow: "0 10px 40px rgba(0,0,0,0.5)",
+});
+const pauseTitle = document.createElement("h2");
+pauseTitle.textContent = "Paused";
+pauseTitle.style.margin = "0 0 12px";
+pausePanel.appendChild(pauseTitle);
+pausePanel.appendChild(makeBtn("Resume (Esc)", () => setPaused(false)));
+pausePanel.appendChild(makeBtn("Leave to menu", leaveGame));
+pauseEl.appendChild(pausePanel);
+document.body.appendChild(pauseEl);
+
+function setPaused(v) {
+  if (v && !playing) return;
+  paused = v;
+  pauseEl.style.display = v ? "flex" : "none";
+}
+
 function leaveGame() {
   if (!playing) return;
+  setPaused(false);
   socket.emit("leave");
   playing = false;
   leaveBtn.style.display = "none";
@@ -402,19 +442,19 @@ function leaveGame() {
 
 // ---------- split / eject ----------
 function doSplit() {
-  if (!playing) return;
+  if (!playing || paused) return;
   socket.emit("split");
   sfx.split();
 }
 function doEject() {
-  if (!playing) return;
+  if (!playing || paused) return;
   socket.emit("eject");
   sfx.eject();
 }
 window.addEventListener("keydown", (e) => {
   if (e.target === nameInput) return; // don't hijack typing the name
   if (e.key === "Escape") {
-    leaveGame();
+    if (playing) setPaused(!paused);
     return;
   }
   if (e.code === "Space") {
@@ -549,6 +589,7 @@ function handleDeath() {
   wasDead = true;
   playing = false;
   leaveBtn.style.display = "none";
+  setPaused(false);
   sfx.death();
   saveBestScoreIfBetter(lastMass);
   const s = sdk();
@@ -591,10 +632,10 @@ function gameLoop() {
   // camera follows the centre of our cells
 
   // tell the server where we want to steer (world coordinates)
-  socket.emit("input", {
-    x: avgX + (pointer.x - canvas.width / 2),
-    y: avgY + (pointer.y - canvas.height / 2),
-  });
+  // while paused, hold still (steer to our own position)
+  socket.emit("input", paused
+    ? { x: avgX, y: avgY }
+    : { x: avgX + (pointer.x - canvas.width / 2), y: avgY + (pointer.y - canvas.height / 2) });
 
   const camX = avgX - canvas.width / 2;
   const camY = avgY - canvas.height / 2;

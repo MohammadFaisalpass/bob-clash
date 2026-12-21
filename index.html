@@ -189,14 +189,92 @@ html, body {
   #mobileControls { display: flex; }
 }
 
+
+/* ===== Neon Night menu (approved design) ===== */
+#menu { background: #0b0e14; overflow: hidden; }
+#menuBg { position:absolute; inset:0; width:100%; height:100%; z-index:0; }
+#menu > *:not(#menuBg) { position: relative; z-index: 1; }
+#menuTitle {
+  font-size: 44px; font-weight: 800; letter-spacing: .02em; color: transparent;
+  background: linear-gradient(90deg,#fff,#00e5ff,#fff); background-size: 200% auto;
+  -webkit-background-clip: text; background-clip: text;
+  animation: shine 3s linear infinite;
+  text-shadow: 0 0 30px rgba(255,255,255,.15);
+}
+@keyframes shine { to { background-position: 200% center; } }
+#menu p { color:#94a3b8; }
+#nameInput {
+  background: rgba(255,255,255,.12); color:#fff; border:3px solid #00e5ff; border-radius:999px;
+  box-shadow: 0 0 14px rgba(0,229,255,.5); font-weight:700; outline:none;
+}
+#nameInput:focus { border-color:#ff3cac; box-shadow:0 0 18px rgba(255,60,172,.7); }
+#nameInput::placeholder { color:#cbd5e1; }
+#playBtn {
+  background:#00e5ff; color:#0b0e14; border-radius:12px; padding:12px 36px; font-weight:800;
+  letter-spacing:.04em; box-shadow: 0 4px 0 #0891b2, 0 0 16px rgba(0,229,255,.45);
+  transition: transform .15s, box-shadow .15s;
+}
+#playBtn:hover { transform: translateY(-2px); box-shadow: 0 6px 0 #0891b2, 0 0 22px rgba(0,229,255,.6); }
+#playBtn:active { transform: translateY(3px); box-shadow: 0 1px 0 #0891b2; }
+.chips { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; margin-top:6px; }
+.chip {
+  padding:9px 16px; border-radius:999px; border:2px solid #fff; font:800 13px system-ui;
+  color:#0b0e14; cursor:pointer; box-shadow:0 4px 0 rgba(0,0,0,.3);
+  transition: transform .18s, box-shadow .18s, filter .18s;
+}
+.chip:hover { transform: translateY(-3px) rotate(-2deg); filter: brightness(1.1); }
+.chip:active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(0,0,0,.3); }
+.chip.c1 { background:#22d3ee; }
+.chip.c2 { background:#a3e635; }
+
+#panel {
+  position:fixed; inset:0; z-index:40; display:none; align-items:center; justify-content:center;
+  background: rgba(0,0,0,.6);
+}
+#panelBox {
+  background:#141a26; color:#fff; border-radius:16px; padding:22px 26px; width:min(380px,90vw);
+  box-shadow:0 10px 40px rgba(0,0,0,.5); text-align:left;
+}
+#panelTitle { margin:0 0 12px; font-size:22px; text-align:center; color:#00e5ff; }
+#panelBody p { margin:8px 0; color:#e2e8f0; font-size:14px; line-height:1.5; }
+#panelBody .lbRow { display:flex; justify-content:space-between; padding:8px 10px; border-radius:8px; background:rgba(255,255,255,.05); margin-bottom:6px; font-size:14px; }
+#panelBody .lbRow span { font-weight:800; color:#a3e635; }
+#panelClose {
+  display:block; margin:14px auto 0; padding:10px 26px; border:none; border-radius:10px;
+  background:#ff3cac; color:#fff; font:800 14px system-ui; cursor:pointer;
+}
+
+.chip.c3 { background:#f0abfc; }
+
+.chip.c4 { background:#fb923c; }
+.optRow { display:flex; justify-content:space-between; align-items:center; padding:10px 4px; border-bottom:1px solid rgba(255,255,255,.08); color:#fff; font-size:15px; cursor:pointer; }
+.optRow input[type=checkbox] { width:20px; height:20px; accent-color:#ff3cac; }
+.optRow input[type=range] { width:140px; accent-color:#00e5ff; }
+body.no-anim *, body.no-anim *::before, body.no-anim *::after { animation:none !important; transition:none !important; }
+
 </style>
 </head>
 <body>
   <div id="menu">
-    <h1 id="menuTitle">Blob Clash</h1>
+    <canvas id="menuBg"></canvas>
+    <h1 id="menuTitle">BLOB CLASH</h1>
     <p id="menuSubtitle">Eat orbs, eat smaller blobs, avoid bigger ones.</p>
     <input id="nameInput" maxlength="12" placeholder="Enter your name" autocomplete="off" />
-    <button id="playBtn">Play</button>
+    <button id="playBtn">PLAY</button>
+    <div class="chips">
+      <button class="chip c1" id="howBtn">❓ How to play</button>
+      <button class="chip c2" id="lbBtn">🏆 Leaderboard</button>
+      <button class="chip c3" id="missionBtn">🎯 Missions</button>
+      <button class="chip c4" id="optBtn">⚙️ Options</button>
+    </div>
+  </div>
+
+  <div id="panel">
+    <div id="panelBox">
+      <h2 id="panelTitle"></h2>
+      <div id="panelBody"></div>
+      <button id="panelClose">Close</button>
+    </div>
   </div>
 
   <canvas id="game"></canvas>
@@ -239,6 +317,24 @@ const SERVER_URL =
 const SERVER_OK = typeof SERVER_URL === "string" && !SERVER_URL.includes("YOUR-SERVER");
 const socket = io(SERVER_URL, { transports: ["websocket", "polling"] });
 
+// ---------- player options (saved per device) ----------
+let settings = { sound: true, volume: 0.6, minimap: true, names: true, anim: true };
+function loadSettings() {
+  const s = sdk();
+  const raw = s ? s.data.getItem("options") : localStorage.getItem("options");
+  try { settings = Object.assign(settings, raw ? JSON.parse(raw) : {}); } catch (e) { /* keep defaults */ }
+  applyAnimClass();
+}
+function saveSettings() {
+  const raw = JSON.stringify(settings);
+  const s = sdk();
+  if (s) s.data.setItem("options", raw);
+  else localStorage.setItem("options", raw);
+}
+function applyAnimClass() {
+  document.body.classList.toggle("no-anim", !settings.anim);
+}
+
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
 const menu = document.getElementById("menu");
@@ -268,6 +364,63 @@ let audioCtx = null;
 let shownKillKeys = new Set();
 let pointer = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
 let floaters = [];
+let runStats = { eats: 0, splits: 0, start: 0, maxMass: 0, predator: false, dethrone: false };
+let runDone = new Set();
+let missionsDone = {};
+let crownId = null;
+let lastCrownName = null;
+const MISSIONS = [
+  { id: "snack", name: "Snack Attack", desc: "Eat 25 times in one life", check: (s) => s.eats >= 25 },
+  { id: "split", name: "Split Second", desc: "Split 3 times in one life", check: (s) => s.splits >= 3 },
+  { id: "survive", name: "Survivor", desc: "Stay alive for 60 seconds", check: (s) => s.start && Date.now() - s.start >= 60000 },
+  { id: "big", name: "Heavyweight", desc: "Reach 150 mass", check: (s) => s.maxMass >= 150 },
+  { id: "predator", name: "Predator", desc: "Eat a whole blob", check: (s) => s.predator },
+  { id: "king", name: "King Slayer", desc: "Eat the crown holder", check: (s) => s.dethrone },
+];
+function completeMission(id) {
+  if (runDone.has(id)) return;
+  runDone.add(id);
+  missionsDone[id] = true;
+  saveMissions();
+  const m = MISSIONS.find((x) => x.id === id);
+  toast = { text: "🎯 " + m.name + "!", life: 1.6 };
+  sfx.killOther();
+}
+function checkMissions() {
+  for (const m of MISSIONS) {
+    if (!runDone.has(m.id) && m.check(runStats)) completeMission(m.id);
+  }
+}
+function loadMissions() {
+  const s = sdk();
+  const raw = s ? s.data.getItem("missions") : localStorage.getItem("missions");
+  try { missionsDone = raw ? JSON.parse(raw) : {}; } catch (e) { missionsDone = {}; }
+}
+function saveMissions() {
+  const raw = JSON.stringify(missionsDone);
+  const s = sdk();
+  if (s) s.data.setItem("missions", raw);
+  else localStorage.setItem("missions", raw);
+}
+function findCrown() {
+  let best = null, bestMass = 0;
+  for (const id in state.players) {
+    const p = state.players[id];
+    if (!p.cells.length) continue;
+    const m = totalMass(p.cells);
+    if (m > bestMass) { bestMass = m; best = id; }
+  }
+  return bestMass >= 40 ? best : null;
+}
+let particles = [];
+function burstAt(x, y, color) {
+  if (!settings.anim) return;
+  for (let i = 0; i < 14; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = 1 + Math.random() * 3.5;
+    particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, s: 2 + Math.random() * 2.5, c: color });
+  }
+}
 let toast = null;
 let milestoneIdx = 0;
 const MILESTONES = [50, 100, 250, 500, 1000, 2000];
@@ -310,12 +463,12 @@ function ensureAudio() {
   if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
 }
 function beep(freq, durationMs, type = "sine", gain = 0.08) {
-  if (audioMuted || !audioCtx) return;
+  if (audioMuted || !settings.sound || !audioCtx) return;
   const osc = audioCtx.createOscillator();
   const g = audioCtx.createGain();
   osc.type = type;
   osc.frequency.value = freq;
-  g.gain.value = gain;
+  g.gain.value = gain * settings.volume;
   osc.connect(g);
   g.connect(audioCtx.destination);
   osc.start();
@@ -331,6 +484,190 @@ const sfx = {
 };
 
 // ---------- menu / start flow ----------
+// ---------- animated menu background (Neon Night) ----------
+const menuBg = document.getElementById("menuBg");
+const mctx = menuBg.getContext("2d");
+let mt = 0;
+let menuDrawn = false;
+const MENU_FOOD = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), r: 2 + Math.random() * 2, ph: Math.random() * 6 }));
+const MENU_BLOBS = ["#00e5ff", "#ff3cac", "#a78bfa", "#ffb020"].map((c, i) => ({
+  c, x: 0.2 + Math.random() * 0.6, y: 0.25 + Math.random() * 0.5,
+  vx: (Math.random() - 0.5) * 0.0009, vy: (Math.random() - 0.5) * 0.0009, r: 18 + i * 6, wob: Math.random() * 6,
+}));
+function resizeMenuBg() {
+  menuBg.width = window.innerWidth;
+  menuBg.height = window.innerHeight;
+}
+window.addEventListener("resize", resizeMenuBg);
+resizeMenuBg();
+function blobOutline(x, y, r, wob) {
+  mctx.beginPath();
+  for (let i = 0; i <= 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const k = r * (1 + 0.09 * Math.sin(a * 3 + mt * 2 + wob) + 0.05 * Math.sin(a * 5 - mt * 3 + wob * 2));
+    const px = x + Math.cos(a) * k, py = y + Math.sin(a) * k;
+    if (i) mctx.lineTo(px, py); else mctx.moveTo(px, py);
+  }
+  mctx.closePath();
+}
+function menuLoop() {
+  requestAnimationFrame(menuLoop);
+  if (menu.style.display === "none") return;
+  if (!settings.anim && menuDrawn) return;
+  menuDrawn = true;
+  mt += 0.016;
+  const W = menuBg.width, H = menuBg.height;
+  mctx.fillStyle = "#0b0e14";
+  mctx.fillRect(0, 0, W, H);
+  mctx.strokeStyle = "rgba(255,255,255,0.05)";
+  mctx.lineWidth = 1;
+  const g = 40, ox = (mt * 18) % g, oy = (mt * 10) % g;
+  for (let x = -ox; x < W; x += g) { mctx.beginPath(); mctx.moveTo(x, 0); mctx.lineTo(x, H); mctx.stroke(); }
+  for (let y = -oy; y < H; y += g) { mctx.beginPath(); mctx.moveTo(0, y); mctx.lineTo(W, y); mctx.stroke(); }
+  mctx.fillStyle = "#a3e635";
+  for (const f of MENU_FOOD) {
+    const s = 1 + 0.3 * Math.sin(mt * 3 + f.ph);
+    mctx.beginPath(); mctx.arc(f.x * W, f.y * H, f.r * s, 0, Math.PI * 2); mctx.fill();
+  }
+  for (const b of MENU_BLOBS) {
+    b.x += b.vx; b.y += b.vy;
+    if (b.x < 0.1 || b.x > 0.9) b.vx *= -1;
+    if (b.y < 0.1 || b.y > 0.9) b.vy *= -1;
+    const x = b.x * W, y = b.y * H, r = b.r;
+    const glow = mctx.createRadialGradient(x, y, r * 0.5, x, y, r * 2.2);
+    glow.addColorStop(0, b.c + "66"); glow.addColorStop(1, b.c + "00");
+    mctx.fillStyle = glow; mctx.beginPath(); mctx.arc(x, y, r * 2.2, 0, Math.PI * 2); mctx.fill();
+    blobOutline(x, y, r, b.wob);
+    const grad = mctx.createRadialGradient(x - r * 0.3, y - r * 0.3, r * 0.1, x, y, r * 1.1);
+    grad.addColorStop(0, "#ffffffaa"); grad.addColorStop(1, b.c);
+    mctx.fillStyle = grad; mctx.fill();
+    const blink = Math.sin(mt * 1.7 + b.wob) > 0.97 ? 0.15 : 1;
+    mctx.fillStyle = "#111";
+    mctx.beginPath(); mctx.ellipse(x - r * 0.3, y - r * 0.1, r * 0.1, r * 0.14 * blink, 0, 0, Math.PI * 2); mctx.fill();
+    mctx.beginPath(); mctx.ellipse(x + r * 0.3, y - r * 0.1, r * 0.1, r * 0.14 * blink, 0, 0, Math.PI * 2); mctx.fill();
+  }
+}
+menuLoop();
+
+// ---------- info panels (How to play / Leaderboard) ----------
+const panelEl = document.getElementById("panel");
+const panelTitle = document.getElementById("panelTitle");
+const panelBody = document.getElementById("panelBody");
+let panelMode = null;
+function openPanel(mode) {
+  panelMode = mode;
+  panelEl.style.display = "flex";
+  if (mode === "options") buildOptions();
+  else refreshPanel();
+}
+function buildOptions() {
+  panelTitle.textContent = "Options";
+  panelBody.replaceChildren();
+  const rows = [
+    ["sound", "🔊 Sound"],
+    ["minimap", "🗺️ Minimap"],
+    ["names", "🏷️ Player names"],
+    ["anim", "🎆 Animations"],
+  ];
+  for (const [key, label] of rows) {
+    const row = document.createElement("label");
+    row.className = "optRow";
+    const span = document.createElement("span");
+    span.textContent = label;
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = !!settings[key];
+    cb.addEventListener("change", () => {
+      settings[key] = cb.checked;
+      saveSettings();
+      applyAnimClass();
+    });
+    row.append(span, cb);
+    panelBody.appendChild(row);
+  }
+  const vrow = document.createElement("label");
+  vrow.className = "optRow";
+  const vspan = document.createElement("span");
+  vspan.textContent = "🎚️ Volume";
+  const vr = document.createElement("input");
+  vr.type = "range";
+  vr.min = "0";
+  vr.max = "1";
+  vr.step = "0.05";
+  vr.value = String(settings.volume);
+  vr.addEventListener("input", () => {
+    settings.volume = parseFloat(vr.value);
+    saveSettings();
+  });
+  vrow.append(vspan, vr);
+  panelBody.appendChild(vrow);
+}
+function closePanel() {
+  panelMode = null;
+  panelEl.style.display = "none";
+}
+function refreshPanel() {
+  if (!panelMode) return;
+  if (panelMode === "options") return;
+  panelBody.replaceChildren();
+  if (panelMode === "howto") {
+    panelTitle.textContent = "How to play";
+    [
+      "🖱️ Move the mouse (or drag your finger) to steer.",
+      "⎵ Space splits your blob. W ejects mass.",
+      "🟢 Eat the small orbs to grow.",
+      "🔵 Eat blobs smaller than you (about 1.25x less mass).",
+      "🟢 Avoid the spiky viruses unless you're huge.",
+      "👑 The biggest blob wears a crown. Eat the king to dethrone them!",
+      "🎯 Complete missions for achievements. Check them in the menu.",
+      "Esc opens the pause menu.",
+    ].forEach((line) => {
+      const p = document.createElement("p");
+      p.textContent = line;
+      panelBody.appendChild(p);
+    });
+  } else if (panelMode === "missions") {
+    panelTitle.textContent = "Missions";
+    MISSIONS.forEach((m) => {
+      const row = document.createElement("div");
+      row.className = "lbRow";
+      const left = document.createElement("div");
+      const name = document.createElement("b");
+      name.textContent = m.name;
+      const desc = document.createElement("div");
+      desc.style.fontSize = "12px";
+      desc.style.color = "#94a3b8";
+      desc.textContent = m.desc;
+      left.append(name, desc);
+      const mark = document.createElement("span");
+      mark.textContent = missionsDone[m.id] ? "✅" : "⬜";
+      row.append(left, mark);
+      panelBody.appendChild(row);
+    });
+  } else if (panelMode === "leaderboard") {
+    panelTitle.textContent = "Leaderboard (live)";
+    if (!state.leaderboard.length) {
+      const p = document.createElement("p");
+      p.textContent = "No blobs in the arena yet. Be the first!";
+      panelBody.appendChild(p);
+    }
+    state.leaderboard.forEach((e, i) => {
+      const row = document.createElement("div");
+      row.className = "lbRow";
+      row.textContent = `${i + 1}. ${e.name}`;
+      const m = document.createElement("span");
+      m.textContent = String(e.mass);
+      row.appendChild(m);
+      panelBody.appendChild(row);
+    });
+  }
+}
+document.getElementById("howBtn").addEventListener("click", () => openPanel("howto"));
+document.getElementById("lbBtn").addEventListener("click", () => openPanel("leaderboard"));
+document.getElementById("missionBtn").addEventListener("click", () => openPanel("missions"));
+document.getElementById("optBtn").addEventListener("click", () => openPanel("options"));
+document.getElementById("panelClose").addEventListener("click", closePanel);
+
 function showMenu(title, subtitle) {
   menuTitle.textContent = title;
   menuSubtitle.textContent = subtitle;
@@ -355,6 +692,10 @@ function startGame() {
   lastMass = -1;
   wasDead = false;
   milestoneIdx = 0;
+  runStats = { eats: 0, splits: 0, start: Date.now(), maxMass: 0, predator: false, dethrone: false };
+  runDone = new Set();
+  crownId = null;
+  lastCrownName = null;
   floaters = [];
   toast = null;
   leaveBtn.style.display = "block";
@@ -443,6 +784,7 @@ function leaveGame() {
 // ---------- split / eject ----------
 function doSplit() {
   if (!playing || paused) return;
+  runStats.splits++;
   socket.emit("split");
   sfx.split();
 }
@@ -454,6 +796,7 @@ function doEject() {
 window.addEventListener("keydown", (e) => {
   if (e.target === nameInput) return; // don't hijack typing the name
   if (e.key === "Escape") {
+    if (panelMode) { closePanel(); return; }
     if (playing) setPaused(!paused);
     return;
   }
@@ -492,6 +835,7 @@ socket.on("connect_error", () => {
 socket.on("state", (s) => {
   state = s;
   renderLeaderboard();
+  refreshPanel();
   renderKillFeed();
 });
 
@@ -518,7 +862,14 @@ function renderKillFeed() {
     const div = document.createElement("div");
     div.textContent = "💀 " + k.text;
     killfeedEl.appendChild(div);
-    if (playing && k.text.startsWith(currentName + " ate ")) sfx.killOther();
+    if (playing && k.text.startsWith(currentName + " ate ")) {
+      sfx.killOther();
+      runStats.predator = true;
+      if (lastCrownName && k.text === currentName + " ate " + lastCrownName) {
+        runStats.dethrone = true;
+        toast = { text: "👑 Crown stolen!", life: 1.6 };
+      }
+    }
     setTimeout(() => div.remove(), 4000);
   }
   if (shownKillKeys.size > 200) shownKillKeys.clear();
@@ -562,6 +913,7 @@ function drawVirus(sx, sy, r) {
 }
 
 function drawMinimap() {
+  if (!settings.minimap) return;
   const size = 130;
   const margin = 14;
   const x0 = margin;
@@ -621,13 +973,26 @@ function gameLoop() {
 
   if (lastMass >= 0 && mass > lastMass + 0.5) {
     sfx.eat();
-    floaters.push({ text: "+" + Math.round(mass - lastMass), x: avgX, y: avgY, life: 1 });
+    runStats.eats++;
+    if (settings.anim) floaters.push({ text: "+" + Math.round(mass - lastMass), x: avgX, y: avgY, life: 1 });
+    burstAt(avgX, avgY, me.color || "#00e5ff");
   }
   if (lastMass >= 0 && milestoneIdx < MILESTONES.length && mass >= MILESTONES[milestoneIdx]) {
     toast = { text: "🎉 " + MILESTONES[milestoneIdx] + " mass!", life: 1.6 };
     milestoneIdx++;
   }
   lastMass = mass;
+  runStats.maxMass = Math.max(runStats.maxMass, mass);
+
+  // crown: announce a new king
+  const newCrown = findCrown();
+  if (newCrown !== crownId) {
+    crownId = newCrown;
+    const holder = crownId ? state.players[crownId] : null;
+    lastCrownName = holder ? holder.name : null;
+    if (holder && crownId !== myId) toast = { text: "👑 " + holder.name + " is the king!", life: 1.6 };
+  }
+  checkMissions();
 
   // camera follows the centre of our cells
 
@@ -729,9 +1094,27 @@ function gameLoop() {
   for (const id in state.players) {
     const p = state.players[id];
     if (!p.cells.length) continue;
+    if (!settings.names) continue;
     const biggest = p.cells.reduce((a, b) => (b.mass > a.mass ? b : a));
     ctx.fillText(p.name, biggest.x - camX, biggest.y - camY - radiusOf(biggest.mass) - 8);
+    if (id === crownId) {
+      ctx.font = "24px sans-serif";
+      ctx.fillText("👑", biggest.x - camX, biggest.y - camY - radiusOf(biggest.mass) - 30);
+      ctx.font = "14px sans-serif";
+    }
   }
+
+  // eat-burst particles
+  particles = particles.filter((p) => p.life > 0);
+  for (const p of particles) {
+    p.x += p.vx; p.y += p.vy; p.vx *= 0.94; p.vy *= 0.94; p.life -= 0.03;
+    ctx.globalAlpha = Math.max(0, p.life);
+    ctx.fillStyle = p.c;
+    ctx.beginPath();
+    ctx.arc(p.x - camX, p.y - camY, p.s * p.life + 1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
 
   // "+N" popups rising from where we ate
   ctx.textAlign = "center";
@@ -777,6 +1160,8 @@ window.addEventListener("load", async () => {
     s.game.addSettingsChangeListener(applySettings);
   }
   loadBestScore();
+  loadMissions();
+  loadSettings();
   if (bestScore > 0) menuSubtitle.textContent = `Best: ${bestScore}. Eat orbs, eat smaller blobs, avoid bigger ones.`;
   if (s) {
     s.game.loadingStop();

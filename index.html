@@ -261,6 +261,9 @@ body.no-anim *, body.no-anim *::before, body.no-anim *::after { animation:none !
 #codeInput:focus { border-color:#ff3cac; }
 .roomRow .chip { border:2px solid #fff; }
 
+/* no text selection or native drag while steering the blob */
+html, body, canvas { -webkit-user-select: none; user-select: none; -webkit-user-drag: none; }
+
 </style>
 </head>
 <body>
@@ -507,6 +510,7 @@ const menuBg = document.getElementById("menuBg");
 const mctx = menuBg.getContext("2d");
 let mt = 0;
 let menuDrawn = false;
+let lastInputAt = 0;
 const MENU_FOOD = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), r: 2 + Math.random() * 2, ph: Math.random() * 6 }));
 const MENU_BLOBS = ["#00e5ff", "#ff3cac", "#a78bfa", "#ffb020"].map((c, i) => ({
   c, x: 0.2 + Math.random() * 0.6, y: 0.25 + Math.random() * 0.5,
@@ -518,6 +522,58 @@ function resizeMenuBg() {
 }
 window.addEventListener("resize", resizeMenuBg);
 resizeMenuBg();
+// ---------- galaxy background (shared by menu and arena) ----------
+const STARS = Array.from({ length: 260 }, () => ({
+  x: Math.random(), y: Math.random(), z: 0.2 + Math.random() * 0.8,
+  s: 0.4 + Math.random() * 1.6, ph: Math.random() * 6,
+}));
+const NEBULAE = [
+  { x: 0.2, y: 0.3, r: 0.45, c: "168,85,247" },
+  { x: 0.8, y: 0.6, r: 0.5, c: "34,211,238" },
+  { x: 0.55, y: 0.1, r: 0.35, c: "244,114,182" },
+  { x: 0.1, y: 0.85, r: 0.4, c: "59,130,246" },
+];
+let spaceTile = null;
+function makeSpaceTile() {
+  // built once: nebula clouds + stars on a 1024px tile that repeats
+  const T = 1024;
+  const cv = document.createElement("canvas");
+  cv.width = T;
+  cv.height = T;
+  const g = cv.getContext("2d");
+  g.fillStyle = "#080a1a";
+  g.fillRect(0, 0, T, T);
+  for (const n of NEBULAE) {
+    const cx = n.x * T, cy = n.y * T, R = n.r * T;
+    const gr = g.createRadialGradient(cx, cy, 0, cx, cy, R);
+    gr.addColorStop(0, `rgba(${n.c},0.3)`);
+    gr.addColorStop(1, `rgba(${n.c},0)`);
+    g.fillStyle = gr;
+    g.fillRect(0, 0, T, T);
+  }
+  for (const st of STARS) {
+    g.fillStyle = `rgba(255,255,255,${0.35 + 0.5 * st.z})`;
+    g.beginPath();
+    g.arc(st.x * T, st.y * T, st.s * (0.6 + 0.4 * st.z), 0, Math.PI * 2);
+    g.fill();
+  }
+  return cv;
+}
+function drawSpace(c, W, H, t, ox, oy) {
+  if (!spaceTile) spaceTile = makeSpaceTile();
+  if (!c.__spacePat) c.__spacePat = c.createPattern(spaceTile, "repeat");
+  // parallax: the background drifts slowly against the camera
+  const px = ((ox * 0.3) % 1024 + 1024) % 1024;
+  const py = ((oy * 0.3) % 1024 + 1024) % 1024;
+  c.save();
+  c.fillStyle = "#080a1a";
+  c.fillRect(0, 0, W, H);
+  c.translate(-px, -py);
+  c.fillStyle = c.__spacePat;
+  c.fillRect(px, py, W, H);
+  c.restore();
+}
+
 function blobOutline(x, y, r, wob) {
   mctx.beginPath();
   for (let i = 0; i <= 24; i++) {
@@ -535,13 +591,7 @@ function menuLoop() {
   menuDrawn = true;
   mt += 0.016;
   const W = menuBg.width, H = menuBg.height;
-  mctx.fillStyle = "#0b0e14";
-  mctx.fillRect(0, 0, W, H);
-  mctx.strokeStyle = "rgba(255,255,255,0.05)";
-  mctx.lineWidth = 1;
-  const g = 40, ox = (mt * 18) % g, oy = (mt * 10) % g;
-  for (let x = -ox; x < W; x += g) { mctx.beginPath(); mctx.moveTo(x, 0); mctx.lineTo(x, H); mctx.stroke(); }
-  for (let y = -oy; y < H; y += g) { mctx.beginPath(); mctx.moveTo(0, y); mctx.lineTo(W, y); mctx.stroke(); }
+  drawSpace(mctx, W, H, mt, mt * 18, mt * 10);
   mctx.fillStyle = "#a3e635";
   for (const f of MENU_FOOD) {
     const s = 1 + 0.3 * Math.sin(mt * 3 + f.ph);
@@ -739,11 +789,10 @@ function onJoined(code) {
   setTimeout(() => (onboardingEl.style.display = "none"), 6000);
   roomCodeEl.textContent = code === "PUBLIC" ? "Quick Play" : "Room: " + code;
   inviteBtn.style.display = code === "PUBLIC" ? "none" : "inline-block";
-  const s = sdk();
-  if (s) {
+  safeSdk((s) => {
     s.game.gameplayStart();
     s.game.updateRoom({ roomId: code, isJoinable: code !== "PUBLIC", inviteParams: { room: code } });
-  }
+  });
 }
 
 function startGame() {
@@ -776,12 +825,22 @@ inviteBtn.addEventListener("click", async () => {
 
 // ---------- pause menu + leave game ----------
 let paused = false;
-function makeBtn(label, onClick) {
+// SDK calls must never break the game: if one throws, log it and carry on
+function safeSdk(fn) {
+  try {
+    const s = sdk();
+    if (s) return fn(s);
+  } catch (e) {
+    console.warn("CrazyGames SDK call failed:", e);
+  }
+  return null;
+}
+function makeBtn(label, onClick, bg = "#facc15", fg = "#111") {
   const b = document.createElement("button");
   b.textContent = label;
   Object.assign(b.style, {
     display: "block", width: "100%", margin: "8px 0", padding: "10px 14px",
-    border: "none", borderRadius: "8px", background: "#facc15", color: "#111",
+    border: "none", borderRadius: "8px", background: bg, color: fg,
     font: "bold 15px sans-serif", cursor: "pointer",
   });
   b.addEventListener("click", onClick);
@@ -802,8 +861,8 @@ const pauseTitle = document.createElement("h2");
 pauseTitle.textContent = "Paused";
 pauseTitle.style.margin = "0 0 12px";
 pausePanel.appendChild(pauseTitle);
-pausePanel.appendChild(makeBtn("Resume (Esc)", () => setPaused(false)));
-pausePanel.appendChild(makeBtn("Leave to menu", leaveGame));
+pausePanel.appendChild(makeBtn("▶ Resume (Esc)", () => setPaused(false), "#00e5ff", "#0b0e14"));
+pausePanel.appendChild(makeBtn("🏠 Leave to menu", leaveGame, "#ff3cac", "#ffffff"));
 pauseEl.appendChild(pausePanel);
 document.body.appendChild(pauseEl);
 
@@ -815,12 +874,13 @@ function setPaused(v) {
 
 function leaveGame() {
   if (!playing) return;
+  // show the menu first so nothing below can leave the screen stuck
+  showMenu("Blob Clash", "You left the arena. Press Play to jump back in.");
+  playing = false;
   setPaused(false);
   closePanel();
-  socket.emit("leave");
-  playing = false;
-  // clear everything from the run so the menu opens fresh
-  state = { ...state, players: {}, food: state.food, viruses: state.viruses, pellets: [] };
+  try { socket.emit("leave"); } catch (e) { console.warn("leave failed:", e); }
+  state = { ...state, players: {}, pellets: [] };
   particles = [];
   floaters = [];
   toast = null;
@@ -828,9 +888,7 @@ function leaveGame() {
   lastCrownName = null;
   leaveBtn.style.display = "none";
   playBtn.textContent = "Play";
-  const s = sdk();
-  if (s) s.game.gameplayStop();
-  showMenu("Blob Clash", "You left the arena. Press Play to jump back in.");
+  safeSdk((s) => s.game.gameplayStop());
 }
 
 // ---------- split / eject ----------
@@ -892,19 +950,29 @@ socket.on("state", (s) => {
   renderKillFeed();
 });
 
+let lastLbKey = "";
+let lastMassText = "";
 function renderLeaderboard() {
-  leaderboardEl.replaceChildren();
-  const title = document.createElement("b");
-  title.textContent = "Top Blobs";
-  leaderboardEl.appendChild(title);
-  state.leaderboard.forEach((p, i) => {
-    leaderboardEl.appendChild(document.createElement("br"));
-    // textContent (not innerHTML) so player names can't inject markup
-    leaderboardEl.appendChild(document.createTextNode(`${i + 1}. ${p.name} — ${p.mass}`));
-  });
+  // rebuild the list only when it actually changed (this runs 20x a second)
+  const key = JSON.stringify(state.leaderboard);
+  if (key !== lastLbKey) {
+    lastLbKey = key;
+    leaderboardEl.replaceChildren();
+    const title = document.createElement("b");
+    title.textContent = "Top Blobs";
+    leaderboardEl.appendChild(title);
+    state.leaderboard.forEach((p, i) => {
+      leaderboardEl.appendChild(document.createElement("br"));
+      // textContent (not innerHTML) so player names can't inject markup
+      leaderboardEl.appendChild(document.createTextNode(`${i + 1}. ${p.name} — ${p.mass}`));
+    });
+  }
   const me = state.players[myId];
-  const mass = me && me.cells.length ? Math.round(totalMass(me.cells)) : 0;
-  myMassEl.textContent = me && me.cells.length ? `Mass: ${mass}` : "";
+  const txt = me && me.cells.length ? `Mass: ${Math.round(totalMass(me.cells))}` : "";
+  if (txt !== lastMassText) {
+    lastMassText = txt;
+    myMassEl.textContent = txt;
+  }
 }
 
 function renderKillFeed() {
@@ -929,6 +997,10 @@ function renderKillFeed() {
 }
 
 // ---------- input (mouse + touch) ----------
+window.addEventListener("mousedown", (e) => {
+  if (playing) e.preventDefault();
+});
+window.addEventListener("dragstart", (e) => e.preventDefault());
 window.addEventListener("mousemove", (e) => {
   pointer.x = e.clientX;
   pointer.y = e.clientY;
@@ -997,22 +1069,45 @@ function handleDeath() {
   setPaused(false);
   sfx.death();
   saveBestScoreIfBetter(lastMass);
-  const s = sdk();
-  if (s) s.game.gameplayStop();
   playBtn.textContent = "Play again";
   const line = DEATH_LINES[Math.floor(Math.random() * DEATH_LINES.length)];
   showMenu("You were eaten!", `${line} Mass: ${Math.max(0, Math.round(lastMass))} · Best: ${bestScore}`);
-  if (s) s.ad.requestAd("midgame").catch(() => {});
+  safeSdk((s) => s.game.gameplayStop());
+  safeSdk((s) => s.ad.requestAd("midgame").catch(() => {}));
+}
+
+// Server sends positions 20x/sec. Smooth each cell toward its latest position
+// every frame so movement (and the camera) doesn't jump in steps.
+const dispPos = new Map();
+function smoothView() {
+  const view = {};
+  const next = new Map();
+  for (const id in state.players) {
+    const p = state.players[id];
+    const cells = p.cells.map((c) => {
+      const prev = dispPos.get(c.id) || { x: c.x, y: c.y };
+      const d = { x: prev.x + (c.x - prev.x) * 0.35, y: prev.y + (c.y - prev.y) * 0.35 };
+      next.set(c.id, d);
+      return { id: c.id, x: d.x, y: d.y, mass: c.mass };
+    });
+    view[id] = { name: p.name, color: p.color, cells };
+  }
+  dispPos.clear();
+  for (const [k, v] of next) dispPos.set(k, v);
+  return view;
 }
 
 function gameLoop() {
   requestAnimationFrame(gameLoop);
 
-  ctx.fillStyle = "#0b0e14";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  if (!playing) return;
+  if (!playing) {
+    ctx.fillStyle = "#0b0e14";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    return;
+  }
 
-  const me = state.players[myId];
+  const P = smoothView();
+  const me = P[myId];
   if (!me) return;
   if (me.cells.length === 0) {
     handleDeath();
@@ -1041,7 +1136,7 @@ function gameLoop() {
   const newCrown = findCrown();
   if (newCrown !== crownId) {
     crownId = newCrown;
-    const holder = crownId ? state.players[crownId] : null;
+    const holder = crownId ? P[crownId] : null;
     lastCrownName = holder ? holder.name : null;
     if (holder && crownId !== myId) toast = { text: "👑 " + holder.name + " is the king!", life: 1.6 };
   }
@@ -1051,45 +1146,34 @@ function gameLoop() {
 
   // tell the server where we want to steer (world coordinates)
   // while paused, hold still (steer to our own position)
-  socket.emit("input", paused
-    ? { x: avgX, y: avgY }
-    : { x: avgX + (pointer.x - canvas.width / 2), y: avgY + (pointer.y - canvas.height / 2) });
+  const nowT = performance.now();
+  if (nowT - lastInputAt >= 33) {
+    lastInputAt = nowT;
+    socket.emit("input", paused
+      ? { x: avgX, y: avgY }
+      : { x: avgX + (pointer.x - canvas.width / 2), y: avgY + (pointer.y - canvas.height / 2) });
+  }
 
   const camX = avgX - canvas.width / 2;
   const camY = avgY - canvas.height / 2;
 
-  // background grid
-  ctx.strokeStyle = "#1a2130";
-  ctx.lineWidth = 1;
-  const gridSize = 100;
-  const offX = ((camX % gridSize) + gridSize) % gridSize;
-  const offY = ((camY % gridSize) + gridSize) % gridSize;
-  for (let x = -offX; x < canvas.width; x += gridSize) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, canvas.height);
-    ctx.stroke();
-  }
-  for (let y = -offY; y < canvas.height; y += gridSize) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(canvas.width, y);
-    ctx.stroke();
-  }
+  // galaxy background, parallax-scrolled with the camera
+  drawSpace(ctx, canvas.width, canvas.height, performance.now() / 1000, camX, camY);
 
   const onScreen = (sx, sy, pad) =>
     sx > -pad && sx < canvas.width + pad && sy > -pad && sy < canvas.height + pad;
 
   // food
   ctx.fillStyle = "#4ade80";
+  ctx.beginPath();
   for (const f of state.food) {
-    const sx = f.x - camX;
-    const sy = f.y - camY;
+    const sx = f[0] - camX;
+    const sy = f[1] - camY;
     if (!onScreen(sx, sy, 20)) continue;
-    ctx.beginPath();
-    ctx.arc(sx, sy, f.r, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(sx + 5, sy);
+    ctx.arc(sx, sy, 5, 0, Math.PI * 2);
   }
+  ctx.fill();
 
   // ejected pellets
   for (const pl of state.pellets) {
@@ -1113,8 +1197,8 @@ function gameLoop() {
 
   // all cells, largest first so smaller blobs draw on top
   const allCells = [];
-  for (const id in state.players) {
-    const p = state.players[id];
+  for (const id in P) {
+    const p = P[id];
     for (const c of p.cells) allCells.push({ id, p, c });
   }
   allCells.sort((a, b) => b.c.mass - a.c.mass);
@@ -1125,12 +1209,13 @@ function gameLoop() {
     const r = radiusOf(c.mass);
     if (!onScreen(sx, sy, r + 50)) continue;
 
-    const grad = ctx.createRadialGradient(sx - r * 0.3, sy - r * 0.3, r * 0.1, sx, sy, r);
-    grad.addColorStop(0, "#ffffff44");
-    grad.addColorStop(1, p.color);
-    ctx.fillStyle = grad;
+    ctx.fillStyle = p.color;
     ctx.beginPath();
     ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.22)";
+    ctx.beginPath();
+    ctx.arc(sx - r * 0.3, sy - r * 0.3, r * 0.45, 0, Math.PI * 2);
     ctx.fill();
 
     if (id === myId) {
@@ -1144,8 +1229,9 @@ function gameLoop() {
   ctx.fillStyle = "#fff";
   ctx.font = "14px sans-serif";
   ctx.textAlign = "center";
-  for (const id in state.players) {
-    const p = state.players[id];
+  // (font is set once per frame here; the crown font switches back below)
+  for (const id in P) {
+    const p = P[id];
     if (!p.cells.length) continue;
     if (!settings.names) continue;
     const biggest = p.cells.reduce((a, b) => (b.mass > a.mass ? b : a));

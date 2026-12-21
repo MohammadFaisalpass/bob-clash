@@ -254,7 +254,7 @@ function tickWorld() {
       const dx = p.targetX - c.x;
       const dy = p.targetY - c.y;
       const dd = Math.hypot(dx, dy);
-      const speed = Math.max(0.8, BASE_SPEED - Math.sqrt(c.mass) * 0.14);
+      const speed = Math.max(1.6, BASE_SPEED - Math.sqrt(c.mass) * 0.14);
       if (dd > 1) {
         c.x += (dx / dd) * speed;
         c.y += (dy / dd) * speed;
@@ -407,7 +407,25 @@ function tickWorld() {
     .sort((a, b) => b.mass - a.mass)
     .slice(0, 5);
 
-  io.to(curRoom.code).emit("state", { players, food, viruses, pellets, leaderboard, killFeed, worldSize: WORLD_SIZE });
+  // compact snapshot: fewer fields and rounded numbers = much less data per tick
+  const slimPlayers = {};
+  for (const id in players) {
+    const p = players[id];
+    slimPlayers[id] = {
+      name: p.name,
+      color: p.color,
+      cells: p.cells.map((c) => ({ id: c.id, x: Math.round(c.x), y: Math.round(c.y), mass: Math.round(c.mass * 10) / 10 })),
+    };
+  }
+  io.to(curRoom.code).emit("state", {
+    players: slimPlayers,
+    food: food.map((f) => [Math.round(f.x), Math.round(f.y)]),
+    viruses: viruses.map((v) => ({ x: Math.round(v.x), y: Math.round(v.y), mass: v.mass })),
+    pellets: pellets.map((pl) => ({ x: Math.round(pl.x), y: Math.round(pl.y), mass: pl.mass, color: pl.color })),
+    leaderboard,
+    killFeed,
+    worldSize: WORLD_SIZE,
+  });
 }
 
 function tick() {

@@ -107,6 +107,9 @@ io.on("connection", (socket) => {
     players[socket.id] = newPlayer(name);
   });
 
+  socket.on("leave", () => {
+    delete players[socket.id];
+  });
   socket.on("input", (data) => {
     const p = players[socket.id];
     if (!p || p.cells.length === 0) return;

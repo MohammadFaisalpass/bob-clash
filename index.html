@@ -267,6 +267,26 @@ let audioMuted = false;
 let audioCtx = null;
 let shownKillKeys = new Set();
 let pointer = { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+let floaters = [];
+let toast = null;
+let milestoneIdx = 0;
+const MILESTONES = [50, 100, 250, 500, 1000, 2000];
+const DEATH_LINES = [
+  "Gobbled up. Tough luck!",
+  "Someone got hungrier.",
+  "That blob had it coming.",
+  "Eaten alive. Brutal.",
+  "Too big to dodge, too small to fight.",
+];
+const leaveBtn = document.createElement("button");
+leaveBtn.textContent = "Leave (Esc)";
+Object.assign(leaveBtn.style, {
+  position: "fixed", top: "14px", right: "14px", zIndex: "20", display: "none",
+  padding: "8px 14px", border: "none", borderRadius: "8px",
+  background: "rgba(0,0,0,0.55)", color: "#fff", font: "600 14px sans-serif", cursor: "pointer",
+});
+document.body.appendChild(leaveBtn);
+leaveBtn.addEventListener("click", leaveGame);
 
 function resize() {
   canvas.width = window.innerWidth;
@@ -334,6 +354,10 @@ function startGame() {
   socket.emit("join", currentName);
   lastMass = -1;
   wasDead = false;
+  milestoneIdx = 0;
+  floaters = [];
+  toast = null;
+  leaveBtn.style.display = "block";
   playing = true;
   menu.style.display = "none";
   onboardingEl.style.display = "block";
@@ -364,6 +388,18 @@ inviteBtn.addEventListener("click", async () => {
   }
 });
 
+// ---------- leave game (back to menu) ----------
+function leaveGame() {
+  if (!playing) return;
+  socket.emit("leave");
+  playing = false;
+  leaveBtn.style.display = "none";
+  playBtn.textContent = "Play";
+  const s = sdk();
+  if (s) s.game.gameplayStop();
+  showMenu("Blob Clash", "You left the arena. Press Play to jump back in.");
+}
+
 // ---------- split / eject ----------
 function doSplit() {
   if (!playing) return;
@@ -377,6 +413,10 @@ function doEject() {
 }
 window.addEventListener("keydown", (e) => {
   if (e.target === nameInput) return; // don't hijack typing the name
+  if (e.key === "Escape") {
+    leaveGame();
+    return;
+  }
   if (e.code === "Space") {
     e.preventDefault();
     doSplit();
@@ -436,7 +476,7 @@ function renderKillFeed() {
     if (shownKillKeys.has(key)) continue;
     shownKillKeys.add(key);
     const div = document.createElement("div");
-    div.textContent = k.text;
+    div.textContent = "💀 " + k.text;
     killfeedEl.appendChild(div);
     if (playing && k.text.startsWith(currentName + " ate ")) sfx.killOther();
     setTimeout(() => div.remove(), 4000);
@@ -508,12 +548,14 @@ function handleDeath() {
   if (wasDead) return;
   wasDead = true;
   playing = false;
+  leaveBtn.style.display = "none";
   sfx.death();
   saveBestScoreIfBetter(lastMass);
   const s = sdk();
   if (s) s.game.gameplayStop();
   playBtn.textContent = "Play again";
-  showMenu("You were eaten!", `Mass reached ${Math.max(0, Math.round(lastMass))}. Best: ${bestScore}.`);
+  const line = DEATH_LINES[Math.floor(Math.random() * DEATH_LINES.length)];
+  showMenu("You were eaten!", `${line} Mass: ${Math.max(0, Math.round(lastMass))} · Best: ${bestScore}`);
   if (s) s.ad.requestAd("midgame").catch(() => {});
 }
 
@@ -533,12 +575,20 @@ function gameLoop() {
   wasDead = false;
 
   const mass = totalMass(me.cells);
-  if (lastMass >= 0 && mass > lastMass + 0.5) sfx.eat();
+  const avgX = me.cells.reduce((s, c) => s + c.x, 0) / me.cells.length;
+  const avgY = me.cells.reduce((s, c) => s + c.y, 0) / me.cells.length;
+
+  if (lastMass >= 0 && mass > lastMass + 0.5) {
+    sfx.eat();
+    floaters.push({ text: "+" + Math.round(mass - lastMass), x: avgX, y: avgY, life: 1 });
+  }
+  if (lastMass >= 0 && milestoneIdx < MILESTONES.length && mass >= MILESTONES[milestoneIdx]) {
+    toast = { text: "🎉 " + MILESTONES[milestoneIdx] + " mass!", life: 1.6 };
+    milestoneIdx++;
+  }
   lastMass = mass;
 
   // camera follows the centre of our cells
-  const avgX = me.cells.reduce((s, c) => s + c.x, 0) / me.cells.length;
-  const avgY = me.cells.reduce((s, c) => s + c.y, 0) / me.cells.length;
 
   // tell the server where we want to steer (world coordinates)
   socket.emit("input", {
@@ -640,6 +690,28 @@ function gameLoop() {
     if (!p.cells.length) continue;
     const biggest = p.cells.reduce((a, b) => (b.mass > a.mass ? b : a));
     ctx.fillText(p.name, biggest.x - camX, biggest.y - camY - radiusOf(biggest.mass) - 8);
+  }
+
+  // "+N" popups rising from where we ate
+  ctx.textAlign = "center";
+  ctx.font = "bold 16px sans-serif";
+  floaters = floaters.filter((f) => f.life > 0);
+  for (const f of floaters) {
+    ctx.globalAlpha = Math.max(0, f.life);
+    ctx.fillStyle = "#fde047";
+    ctx.fillText(f.text, f.x - camX, f.y - camY - (1 - f.life) * 40);
+    f.life -= 0.02;
+  }
+  ctx.globalAlpha = 1;
+
+  // milestone toast in the centre of the screen
+  if (toast && toast.life > 0) {
+    ctx.globalAlpha = Math.min(1, toast.life);
+    ctx.font = "bold 34px sans-serif";
+    ctx.fillStyle = "#fff";
+    ctx.fillText(toast.text, canvas.width / 2, canvas.height * 0.28);
+    ctx.globalAlpha = 1;
+    toast.life -= 0.012;
   }
 
   drawMinimap();

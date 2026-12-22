@@ -28,6 +28,19 @@ const EJECT_COST = 16;
 const CLASH_DAMAGE = 6;
 const CLASH_COOLDOWN_MS = 800;
 const MIN_CELL_MASS = 10;
+// Guns and turbo
+const GUN_ORB_COUNT = 3;
+const GUN_RESPAWN_MS = 10000;
+const TURBO_MS = 4000;
+const TURBO_MULT = 1.4;
+const SHOT_SPEED = 18;        // pixels per tick (50 ms)
+const SHOT_RANGE = 700;
+const SHOT_COST = 8;          // mass the shooter pays
+const SHOT_DAMAGE = 10;       // mass the target loses
+const SHOT_REWARD = 5;        // mass the shooter gains on a hit
+const FIRE_COOLDOWN_MS = 1000;
+const SPAWN_PROTECT_MS = 3000;
+const ORB_RADIUS = 14;
 const EJECT_MASS_VALUE = 12;
 const EJECT_SPEED = 16;
 const VIRUS_MASS = 110;
@@ -66,6 +79,8 @@ let food = [];
 let viruses = [];
 let pellets = []; // ejected mass, edible by anyone
 let killFeed = []; // { text, time }
+let gunOrbs = [];  // { x, y, on, respawnAt }
+let shots = [];    // { x, y, vx, vy, traveled, owner, color }
 
 function spawnFood(n) {
   for (let i = 0; i < n; i++) {
@@ -117,6 +132,15 @@ function makeCode() {
   return code;
 }
 
+function newGunOrb() {
+  return {
+    x: 200 + Math.random() * (WORLD_SIZE - 400),
+    y: 200 + Math.random() * (WORLD_SIZE - 400),
+    on: true,
+    respawnAt: 0,
+  };
+}
+
 function withRoom(room, fn) {
   curRoom = room;
   players = room.players;
@@ -124,16 +148,24 @@ function withRoom(room, fn) {
   viruses = room.viruses;
   pellets = room.pellets;
   killFeed = room.killFeed;
+  gunOrbs = room.gunOrbs;
+  shots = room.shots;
   const result = fn();
   room.food = food;
   room.viruses = viruses;
   room.pellets = pellets;
   room.killFeed = killFeed;
+  room.gunOrbs = gunOrbs;
+  room.shots = shots;
   return result;
 }
 
 function createRoomObj(code, isPublic) {
-  const room = { code, isPublic, players: {}, food: [], viruses: [], pellets: [], killFeed: [] };
+  const room = {
+    code, isPublic, players: {}, food: [], viruses: [], pellets: [], killFeed: [],
+    gunOrbs: Array.from({ length: GUN_ORB_COUNT }, newGunOrb),
+    shots: [],
+  };
   rooms.set(code, room);
   withRoom(room, () => {
     spawnFood(FOOD_COUNT);
@@ -169,6 +201,12 @@ function joinRoom(socket, room, name) {
   socket.data.room = room.code;
   withRoom(room, () => {
     players[socket.id] = newPlayer(name);
+    Object.assign(players[socket.id], {
+      gun: 0,
+      turboUntil: 0,
+      protectUntil: Date.now() + SPAWN_PROTECT_MS,
+      lastFire: 0,
+    });
   });
   return { ok: true, code: room.code };
 }
@@ -211,6 +249,24 @@ io.on("connection", (socket) => {
   });
 
   socket.on("leave", () => leaveRoom(socket));
+
+  // fire a shot toward the aim point (world coordinates), needs a gun charge
+  socket.on("fire", (data) =>
+    act(socket, () => {
+      const p = players[socket.id];
+      if (!p || p.cells.length === 0 || p.gun < 1) return;
+      if (!data || !Number.isFinite(data.x) || !Number.isFinite(data.y)) return;
+      const now = Date.now();
+      if (now - p.lastFire < FIRE_COOLDOWN_MS) return;
+      const big = p.cells.reduce((a, b) => (b.mass > a.mass ? b : a));
+      if (big.mass < SHOT_COST + MIN_CELL_MASS) return;
+      p.gun = 0;
+      p.lastFire = now;
+      big.mass -= SHOT_COST;
+      const dx = data.x - big.x, dy = data.y - big.y, d = Math.hypot(dx, dy) || 1;
+      shots.push({ x: big.x, y: big.y, vx: (dx / d) * SHOT_SPEED, vy: (dy / d) * SHOT_SPEED, traveled: 0, owner: socket.id, color: p.color });
+    })
+  );
 
   socket.on("input", (data) =>
     act(socket, () => {
@@ -273,7 +329,7 @@ function tickWorld() {
       const dx = p.targetX - c.x;
       const dy = p.targetY - c.y;
       const dd = Math.hypot(dx, dy);
-      const speed = Math.max(1.6, BASE_SPEED - Math.sqrt(c.mass) * 0.14);
+      const speed = Math.max(1.6, BASE_SPEED - Math.sqrt(c.mass) * 0.14) * (p.turboUntil > now ? TURBO_MULT : 1);
       if (dd > 1) {
         c.x += (dx / dd) * speed;
         c.y += (dy / dd) * speed;
@@ -410,6 +466,56 @@ function tickWorld() {
     }
   }
 
+  // ----- gun orbs: pick up (gives a gun charge + turbo), respawn later -----
+  for (const o of gunOrbs) {
+    if (!o.on) {
+      if (now >= o.respawnAt) o.on = true;
+      continue;
+    }
+    for (const id in players) {
+      const p = players[id];
+      if (p.gun > 0 || p.cells.length === 0) continue;
+      const hit = p.cells.some((c) => Math.hypot(c.x - o.x, c.y - o.y) < radiusOf(c.mass) + ORB_RADIUS);
+      if (hit) {
+        p.gun = 1;
+        p.turboUntil = now + TURBO_MS;
+        o.on = false;
+        o.respawnAt = now + GUN_RESPAWN_MS;
+        break;
+      }
+    }
+  }
+
+  // ----- shots: fly, hit other players, expire -----
+  for (const s of shots) {
+    s.x += s.vx;
+    s.y += s.vy;
+    s.traveled += SHOT_SPEED;
+    if (s.traveled > SHOT_RANGE) { s.dead = true; continue; }
+    for (const id in players) {
+      if (id === s.owner) continue;
+      const target = players[id];
+      if (target.protectUntil > now || target.cells.length === 0) continue;
+      const ci = target.cells.findIndex((c) => Math.hypot(c.x - s.x, c.y - s.y) < radiusOf(c.mass));
+      if (ci === -1) continue;
+      const c = target.cells[ci];
+      s.dead = true;
+      c.mass -= SHOT_DAMAGE;
+      const shooter = players[s.owner];
+      if (shooter && shooter.cells.length) {
+        const big = shooter.cells.reduce((a, b) => (b.mass > a.mass ? b : a));
+        big.mass += SHOT_REWARD;
+      }
+      if (c.mass < MIN_CELL_MASS) {
+        // eliminated: dropped below the minimum mass, so this blob is removed
+        target.cells.splice(ci, 1);
+        addKill(`${shooter ? shooter.name : "Someone"} shot ${target.name}`);
+      }
+      break;
+    }
+  }
+  shots = shots.filter((s) => !s.dead);
+
   // ----- same-player cell merging -----
   for (const id in players) {
     const p = players[id];
@@ -454,6 +560,9 @@ function tickWorld() {
       name: p.name,
       color: p.color,
       cells: p.cells.map((c) => ({ id: c.id, x: Math.round(c.x), y: Math.round(c.y), mass: Math.round(c.mass * 10) / 10 })),
+      gun: p.gun || 0,
+      turbo: Math.max(0, (p.turboUntil || 0) - now),
+      prot: (p.protectUntil || 0) > now,
     };
   }
   io.to(curRoom.code).emit("state", {
@@ -464,6 +573,8 @@ function tickWorld() {
     leaderboard,
     killFeed,
     worldSize: WORLD_SIZE,
+    gunOrbs: gunOrbs.filter((o) => o.on).map((o) => ({ x: Math.round(o.x), y: Math.round(o.y) })),
+    shots: shots.map((s) => ({ x: Math.round(s.x), y: Math.round(s.y), own: s.owner })),
   });
 }
 

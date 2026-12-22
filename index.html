@@ -264,6 +264,31 @@ body.no-anim *, body.no-anim *::before, body.no-anim *::after { animation:none !
 /* no text selection or native drag while steering the blob */
 html, body, canvas { -webkit-user-select: none; user-select: none; -webkit-user-drag: none; }
 
+/* missions panel */
+#panelBody .mSection { margin:14px 0 6px; font-weight:800; color:#00e5ff; font-size:13px; text-transform:uppercase; letter-spacing:.05em; }
+#panelBody .mBar { height:10px; border-radius:999px; background:#0b0e14; overflow:hidden; border:1px solid rgba(255,255,255,.08); }
+#panelBody .mFill { height:100%; background:linear-gradient(90deg,#a3e635,#facc15); border-radius:999px; transition:width .5s; }
+#panelBody .mFill2 { height:100%; background:linear-gradient(90deg,#22d3ee,#00e5ff); border-radius:999px; transition:width .4s; }
+#panelBody .mDays { display:grid; grid-template-columns:repeat(7,1fr); gap:6px; }
+#panelBody .mDay { text-align:center; padding:8px 0; border-radius:8px; background:rgba(255,255,255,.06); color:#94a3b8; font-weight:800; font-size:13px; }
+#panelBody .mDay.done { background:linear-gradient(135deg,#a3e635,#facc15); color:#0b0e14; }
+#panelBody .mRow { padding:10px; border-radius:10px; background:rgba(255,255,255,.05); margin-bottom:8px; }
+#panelBody .mTop { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px; font-size:14px; }
+#panelBody .mDesc { color:#94a3b8; font-size:12px; margin-top:2px; }
+#panelBody .mClaim { padding:7px 12px; border:none; border-radius:8px; font:800 12px system-ui; background:#facc15; color:#0b0e14; cursor:pointer; min-width:72px; }
+#panelBody .mClaim:disabled { background:#334155; color:#94a3b8; cursor:default; }
+#panelBody .mUnlocks { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+#panelBody .mUnlock { text-align:center; padding:10px 4px; border-radius:10px; background:rgba(255,255,255,.05); font-size:12px; color:#94a3b8; border:2px solid transparent; }
+#panelBody .mUnlock.got { color:#fff; border-color:#a3e635; }
+#panelBody .mIcon { font-size:22px; margin-bottom:4px; }
+
+/* gun button + HUD */
+#fireBtn { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); z-index:20; display:none;
+  padding:12px 28px; border:3px solid #fff; border-radius:999px; font:900 16px system-ui; color:#0b0e14; background:#facc15;
+  box-shadow:0 4px 0 #a16207; cursor:pointer; }
+#fireBtn:active { transform:translateX(-50%) translateY(3px); box-shadow:0 1px 0 #a16207; }
+#gunHud { font-weight:800; color:#facc15; margin-bottom:6px; }
+
 </style>
 </head>
 <body>
@@ -294,6 +319,7 @@ html, body, canvas { -webkit-user-select: none; user-select: none; -webkit-user-
     </div>
   </div>
 
+  <button id="fireBtn" class="chip c1">🔫 Fire (G)</button>
   <canvas id="game"></canvas>
 
   <div id="killfeed"></div>
@@ -306,6 +332,7 @@ html, body, canvas { -webkit-user-select: none; user-select: none; -webkit-user-
 
   <div id="hud">
     <div id="roomCode"></div>
+    <div id="gunHud"></div>
     <div id="leaderboard"></div>
     <div id="myMass"></div>
     <button id="inviteBtn" style="display:none;">Invite friends</button>
@@ -365,6 +392,9 @@ const myMassEl = document.getElementById("myMass");
 const inviteBtn = document.getElementById("inviteBtn");
 const roomCodeEl = document.getElementById("roomCode");
 const codeInput = document.getElementById("codeInput");
+const fireBtn = document.getElementById("fireBtn");
+const gunHudEl = document.getElementById("gunHud");
+let lastGunText = "";
 const killfeedEl = document.getElementById("killfeed");
 const onboardingEl = document.getElementById("onboarding");
 const splitBtn = document.getElementById("splitBtn");
@@ -423,6 +453,71 @@ function saveMissions() {
   if (s) s.data.setItem("missions", raw);
   else localStorage.setItem("missions", raw);
 }
+// ---------- daily missions, XP, levels, login streak, unlocks (saved per device) ----------
+const DAILY_DEFS = [
+  { id: "eat", name: "Snack Attack", desc: "Eat 50 orbs", goal: 50, xp: 60 },
+  { id: "kill", name: "Hunter", desc: "Get 2 kills", goal: 2, xp: 80 },
+  { id: "survive", name: "Survivor", desc: "Stay alive for 90 seconds (total today)", goal: 90, xp: 40 },
+];
+const UNLOCKS = [
+  { lvl: 2, name: "Neon Blob", icon: "🟣" },
+  { lvl: 3, name: "Gold Crown", icon: "👑" },
+  { lvl: 5, name: "Rainbow Trail", icon: "🌈" },
+  { lvl: 7, name: "Shield Aura", icon: "🛡️" },
+  { lvl: 10, name: "Legend Name", icon: "⭐" },
+  { lvl: 12, name: "Bomb Skin", icon: "💣" },
+];
+const LEVEL_XP = 200;
+let progress = { xp: 0, day: "", daily: {}, claimed: {}, streak: 0, lastLogin: "" };
+const todayStr = () => new Date().toDateString();
+const levelOf = (xp) => Math.floor(xp / LEVEL_XP) + 1;
+
+function loadProgress() {
+  const s = sdk();
+  const raw = s ? s.data.getItem("progress") : localStorage.getItem("progress");
+  try { progress = Object.assign(progress, raw ? JSON.parse(raw) : {}); } catch (e) { /* keep defaults */ }
+  rollDay();
+}
+function saveProgress() {
+  const raw = JSON.stringify(progress);
+  const s = sdk();
+  if (s) s.data.setItem("progress", raw);
+  else localStorage.setItem("progress", raw);
+}
+// new day: reset daily missions. Login streak: +1 per day, 7-day bonus.
+function rollDay() {
+  const t = todayStr();
+  if (progress.day !== t) {
+    progress.day = t;
+    progress.daily = {};
+    progress.claimed = {};
+  }
+  if (progress.lastLogin !== t) {
+    const yesterday = new Date(Date.now() - 86400000).toDateString();
+    progress.streak = progress.lastLogin === yesterday ? (progress.streak % 7) + 1 : 1;
+    progress.lastLogin = t;
+    if (progress.streak === 7) {
+      progress.xp += 100;
+      toast = { text: "🎁 7-day streak! +100 XP", life: 2 };
+    }
+    saveProgress();
+  }
+}
+function addDaily(id, amount) {
+  progress.daily[id] = (progress.daily[id] || 0) + amount;
+}
+function claimDaily(def) {
+  const have = Math.min(progress.daily[def.id] || 0, def.goal);
+  if (progress.claimed[def.id] || have < def.goal) return;
+  const before = levelOf(progress.xp);
+  progress.claimed[def.id] = true;
+  progress.xp += def.xp;
+  saveProgress();
+  const after = levelOf(progress.xp);
+  toast = { text: after > before ? "🎉 Level " + after + "! New unlock" : "+" + def.xp + " XP", life: 1.8 };
+  buildMissions();
+}
+
 function findCrown() {
   let best = null, bestMass = 0;
   for (const id in state.players) {
@@ -612,6 +707,9 @@ function menuLoop() {
 }
 menuLoop();
 
+setInterval(() => { if (panelMode === "missions") buildMissions(); }, 1000);
+setInterval(saveProgress, 5000);
+
 // ---------- info panels (How to play / Leaderboard) ----------
 const panelEl = document.getElementById("panel");
 const panelTitle = document.getElementById("panelTitle");
@@ -621,7 +719,72 @@ function openPanel(mode) {
   panelMode = mode;
   panelEl.style.display = "flex";
   if (mode === "options") buildOptions();
+  else if (mode === "missions") buildMissions();
   else refreshPanel();
+}
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+function buildMissions() {
+  rollDay();
+  panelTitle.textContent = "Missions";
+  panelBody.replaceChildren();
+
+  // level + XP
+  const lvl = levelOf(progress.xp);
+  const into = progress.xp % LEVEL_XP;
+  panelBody.appendChild(el("div", "mSection", "Level " + lvl + "  ·  " + into + " / " + LEVEL_XP + " XP"));
+  const bar = el("div", "mBar");
+  const fill = el("div", "mFill");
+  fill.style.width = (into / LEVEL_XP * 100) + "%";
+  bar.appendChild(fill);
+  panelBody.appendChild(bar);
+
+  // login streak
+  panelBody.appendChild(el("div", "mSection", "Login streak: day " + progress.streak + " of 7 (day 7 = +100 XP)"));
+  const days = el("div", "mDays");
+  for (let i = 1; i <= 7; i++) {
+    const d = el("div", "mDay" + (i <= progress.streak ? " done" : ""), String(i));
+    days.appendChild(d);
+  }
+  panelBody.appendChild(days);
+
+  // daily missions
+  panelBody.appendChild(el("div", "mSection", "Daily missions (reset every day)"));
+  for (const def of DAILY_DEFS) {
+    const have = Math.min(progress.daily[def.id] || 0, def.goal);
+    const claimed = !!progress.claimed[def.id];
+    const row = el("div", "mRow");
+    const top = el("div", "mTop");
+    const left = el("div");
+    left.appendChild(el("b", "", def.name));
+    left.appendChild(el("div", "mDesc", def.desc + "  ·  +" + def.xp + " XP"));
+    const btn = el("button", "mClaim", claimed ? "Claimed" : have >= def.goal ? "Claim" : Math.floor(have) + " / " + def.goal);
+    btn.disabled = claimed || have < def.goal;
+    btn.addEventListener("click", () => claimDaily(def));
+    top.append(left, btn);
+    const pbar = el("div", "mBar small");
+    const pfill = el("div", "mFill2");
+    pfill.style.width = (have / def.goal * 100) + "%";
+    pbar.appendChild(pfill);
+    row.append(top, pbar);
+    panelBody.appendChild(row);
+  }
+
+  // unlocks
+  panelBody.appendChild(el("div", "mSection", "Unlocks"));
+  const grid = el("div", "mUnlocks");
+  for (const u of UNLOCKS) {
+    const got = lvl >= u.lvl;
+    const item = el("div", "mUnlock" + (got ? " got" : ""));
+    item.appendChild(el("div", "mIcon", got ? u.icon : "🔒"));
+    item.appendChild(el("div", "", got ? u.name : "Level " + u.lvl));
+    grid.appendChild(item);
+  }
+  panelBody.appendChild(grid);
 }
 function buildOptions() {
   panelTitle.textContent = "Options";
@@ -671,7 +834,7 @@ function closePanel() {
 }
 function refreshPanel() {
   if (!panelMode) return;
-  if (panelMode === "options") return;
+  if (panelMode === "options" || panelMode === "missions") return;
   panelBody.replaceChildren();
   if (panelMode === "howto") {
     panelTitle.textContent = "How to play";
@@ -784,6 +947,7 @@ function onJoined(code) {
   setTimeout(() => (onboardingEl.style.display = "none"), 6000);
   roomCodeEl.textContent = "Room: " + code;
   inviteBtn.style.display = "inline-block";
+  fireBtn.style.display = "block";
   safeSdk((s) => {
     s.game.gameplayStart();
     s.game.updateRoom({ roomId: code, isJoinable: true, inviteParams: { room: code } });
@@ -882,9 +1046,26 @@ function leaveGame() {
   crownId = null;
   lastCrownName = null;
   leaveBtn.style.display = "none";
+  fireBtn.style.display = "none";
+  gunHudEl.textContent = "";
+  lastGunText = "";
   playBtn.textContent = "Play";
   safeSdk((s) => s.game.gameplayStop());
 }
+
+// ---------- gun ----------
+function doFire() {
+  if (!playing || paused) return;
+  const me = state.players[myId];
+  if (!me || !me.cells.length) return;
+  const n = me.cells.length;
+  const ax = me.cells.reduce((a, c) => a + c.x, 0) / n;
+  const ay = me.cells.reduce((a, c) => a + c.y, 0) / n;
+  // aim at the mouse (same aim as steering)
+  socket.emit("fire", { x: ax + (pointer.x - canvas.width / 2), y: ay + (pointer.y - canvas.height / 2) });
+  sfx.eject();
+}
+fireBtn.addEventListener("click", doFire);
 
 // ---------- split / eject ----------
 function doSplit() {
@@ -903,6 +1084,10 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (panelMode) { closePanel(); return; }
     if (playing) setPaused(!paused);
+    return;
+  }
+  if (e.key === "g" || e.key === "G") {
+    doFire();
     return;
   }
   if (e.code === "Space") {
@@ -982,6 +1167,7 @@ function renderKillFeed() {
     if (playing && k.text.startsWith(currentName + " ate ")) {
       sfx.killOther();
       runStats.predator = true;
+      addDaily("kill", 1);
       if (lastCrownName && k.text === currentName + " ate " + lastCrownName) {
         runStats.dethrone = true;
         toast = { text: "👑 Crown stolen!", life: 1.6 };
@@ -1062,6 +1248,9 @@ function handleDeath() {
   wasDead = true;
   playing = false;
   leaveBtn.style.display = "none";
+  fireBtn.style.display = "none";
+  gunHudEl.textContent = "";
+  lastGunText = "";
   setPaused(false);
   sfx.death();
   saveBestScoreIfBetter(lastMass);
@@ -1156,6 +1345,7 @@ function gameLoop() {
   const nowF = performance.now();
   const dt = nowF - lastFrameT;
   lastFrameT = nowF;
+  if (playing && !paused) addDaily("survive", dt / 1000);
   const P = smoothView(dt);
   const me = P[myId];
   if (!me) return;
@@ -1172,6 +1362,7 @@ function gameLoop() {
   if (lastMass >= 0 && mass > lastMass + 0.5) {
     sfx.eat();
     runStats.eats++;
+    addDaily("eat", 1);
     if (settings.anim) floaters.push({ text: "+" + Math.round(mass - lastMass), x: avgX, y: avgY, life: 1 });
     burstAt(avgX, avgY, me.color || "#00e5ff");
   }
@@ -1297,6 +1488,51 @@ function gameLoop() {
     }
   }
 
+  // ----- guns: gun orbs, shots, protection ring, incoming warning, HUD -----
+  const meRaw = state.players[myId];
+  for (const o of state.gunOrbs || []) {
+    const sx = o.x - camX, sy = o.y - camY;
+    if (!onScreen(sx, sy, 30)) continue;
+    ctx.fillStyle = "#facc15";
+    ctx.beginPath();
+    ctx.arc(sx, sy, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#0b0e14";
+    ctx.font = "bold 13px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("G", sx, sy + 5);
+  }
+  let incoming = false;
+  for (const sh of state.shots || []) {
+    const sx = sh.x - camX, sy = sh.y - camY;
+    if (!onScreen(sx, sy, 20)) continue;
+    if (sh.own !== myId && Math.hypot(sh.x - avgX, sh.y - avgY) < 260) incoming = true;
+    ctx.fillStyle = sh.own === myId ? "#facc15" : "#f87171";
+    ctx.beginPath();
+    ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (incoming && settings.anim) {
+    ctx.fillStyle = "rgba(239,68,68,0.18)";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  if (meRaw && meRaw.prot) {
+    ctx.strokeStyle = "rgba(255,255,255,0.7)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(avgX - camX, avgY - camY, 34, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  if (meRaw) {
+    const txt = "Gun: " + (meRaw.gun || 0) + "/1" +
+      ((meRaw.turbo || 0) > 0 ? "  ·  Turbo " + (meRaw.turbo / 1000).toFixed(1) + "s" : "") +
+      (meRaw.prot ? "  ·  Protected" : "");
+    if (txt !== lastGunText) {
+      lastGunText = txt;
+      gunHudEl.textContent = txt;
+    }
+  }
+
   // eat-burst particles
   particles = particles.filter((p) => p.life > 0);
   for (const p of particles) {
@@ -1355,6 +1591,7 @@ window.addEventListener("load", async () => {
   loadBestScore();
   loadMissions();
   loadSettings();
+  loadProgress();
   const urlRoom = new URLSearchParams(location.search).get("room");
   if (urlRoom) {
     codeInput.value = urlRoom.toUpperCase();

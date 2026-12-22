@@ -782,11 +782,11 @@ function onJoined(code) {
   setPaused(false);
   onboardingEl.style.display = "block";
   setTimeout(() => (onboardingEl.style.display = "none"), 6000);
-  roomCodeEl.textContent = code === "PUBLIC" ? "Quick Play" : "Room: " + code;
-  inviteBtn.style.display = code === "PUBLIC" ? "none" : "inline-block";
+  roomCodeEl.textContent = "Room: " + code;
+  inviteBtn.style.display = "inline-block";
   safeSdk((s) => {
     s.game.gameplayStart();
-    s.game.updateRoom({ roomId: code, isJoinable: code !== "PUBLIC", inviteParams: { room: code } });
+    s.game.updateRoom({ roomId: code, isJoinable: true, inviteParams: { room: code } });
   });
 }
 
@@ -806,7 +806,7 @@ nameInput.addEventListener("keydown", (e) => {
 
 inviteBtn.addEventListener("click", async () => {
   const s = sdk();
-  const link = currentRoom && currentRoom !== "PUBLIC"
+  const link = currentRoom
     ? location.origin + location.pathname + "?room=" + currentRoom
     : s ? s.game.inviteLink({}) : location.href;
   try {

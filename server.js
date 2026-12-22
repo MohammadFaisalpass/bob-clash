@@ -153,7 +153,7 @@ function leaveRoom(socket) {
   withRoom(room, () => {
     delete players[socket.id];
   });
-  if (!room.isPublic && Object.keys(room.players).length === 0) rooms.delete(code);
+  if (code !== "PUBLIC" && Object.keys(room.players).length === 0) rooms.delete(code);
 }
 
 function joinRoom(socket, room, name) {
@@ -173,6 +173,18 @@ function joinRoom(socket, room, name) {
   return { ok: true, code: room.code };
 }
 
+function roomCount(room) {
+  return Object.keys(room.players).length;
+}
+
+// No code given = Quick Play: drop the player into a random public room that has space.
+// If every public room is full (or none exist), open a new public room.
+function quickMatchRoom() {
+  const open = [...rooms.values()].filter((r) => r.isPublic && roomCount(r) < MAX_PLAYERS_PER_ROOM);
+  if (open.length === 0) return createRoomObj(makeCode(), true);
+  return open[Math.floor(Math.random() * open.length)];
+}
+
 function act(socket, fn) {
   const room = rooms.get(socket.data.room);
   if (!room) return;
@@ -184,7 +196,8 @@ io.on("connection", (socket) => {
   // join a room by code; no code = the public Quick Play room
   socket.on("join", (payload, ack) => {
     const name = typeof payload === "string" ? payload : payload && payload.name;
-    const code = String((payload && payload.code) || "PUBLIC").toUpperCase().trim();
+    const code = String((payload && payload.code) || "").toUpperCase().trim();
+    if (!code) return ack && ack(joinRoom(socket, quickMatchRoom(), name));
     const room = rooms.get(code);
     if (!room) return ack && ack({ ok: false, error: "Room not found. Check the code." });
     ack && ack(joinRoom(socket, room, name));

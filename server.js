@@ -4,7 +4,8 @@ const { Server } = require("socket.io");
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: "*" } });
+// perMessageDeflate shrinks each state snapshot a lot on the wire (big win on mobile data)
+const io = new Server(server, { cors: { origin: "*" }, perMessageDeflate: true });
 
 // ---------- Config ----------
 // (env overrides only matter for local smoke-testing; defaults are unaffected in production)
@@ -22,6 +23,11 @@ const SPLIT_VELOCITY_DECAY = 0.9;
 const MERGE_COOLDOWN_MS = 15000;
 const EJECT_MIN_MASS = Number(process.env.BC_EJECT_MIN_MASS) || 32;
 const EJECT_COST = 16;
+// Blob clash: when two different players' blobs bump (and neither can eat the other),
+// both lose CLASH_DAMAGE mass. Each pair has a short cooldown so it doesn't drain every tick.
+const CLASH_DAMAGE = 6;
+const CLASH_COOLDOWN_MS = 800;
+const MIN_CELL_MASS = 10;
 const EJECT_MASS_VALUE = 12;
 const EJECT_SPEED = 16;
 const VIRUS_MASS = 110;
@@ -366,6 +372,26 @@ function tickWorld() {
               addKill(`${a.name} ate ${b.name}`);
             }
           }
+        }
+      }
+    }
+  }
+
+  // ----- blob clash: touching blobs of different players bump, both lose mass -----
+  for (let i = 0; i < ids.length; i++) {
+    const a = players[ids[i]];
+    for (let j = i + 1; j < ids.length; j++) {
+      const b = players[ids[j]];
+      for (const ca of a.cells) {
+        for (const cb of b.cells) {
+          if (dist(ca, cb) >= radiusOf(ca.mass) + radiusOf(cb.mass)) continue;
+          // if one side can eat the other, that is eating, not a clash
+          if (ca.mass > cb.mass * EAT_MASS_RATIO || cb.mass > ca.mass * EAT_MASS_RATIO) continue;
+          if (now - (ca.lastClash || 0) < CLASH_COOLDOWN_MS || now - (cb.lastClash || 0) < CLASH_COOLDOWN_MS) continue;
+          ca.mass = Math.max(MIN_CELL_MASS, ca.mass - CLASH_DAMAGE);
+          cb.mass = Math.max(MIN_CELL_MASS, cb.mass - CLASH_DAMAGE);
+          ca.lastClash = now;
+          cb.lastClash = now;
         }
       }
     }

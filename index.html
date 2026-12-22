@@ -533,40 +533,35 @@ const NEBULAE = [
   { x: 0.55, y: 0.1, r: 0.35, c: "244,114,182" },
   { x: 0.1, y: 0.85, r: 0.4, c: "59,130,246" },
 ];
+// ---------- minimal dot background (arena + menu) ----------
+// The dot grid is drawn once into a small tile and repeated, so it costs
+// almost nothing per frame. It scrolls slowly with the camera (parallax).
+const DOT_TILE = 340;
 let spaceTile = null;
 function makeSpaceTile() {
-  // built once: nebula clouds + stars on a 1024px tile that repeats
-  const T = 1024;
   const cv = document.createElement("canvas");
-  cv.width = T;
-  cv.height = T;
+  cv.width = DOT_TILE;
+  cv.height = DOT_TILE;
   const g = cv.getContext("2d");
-  g.fillStyle = "#080a1a";
-  g.fillRect(0, 0, T, T);
-  for (const n of NEBULAE) {
-    const cx = n.x * T, cy = n.y * T, R = n.r * T;
-    const gr = g.createRadialGradient(cx, cy, 0, cx, cy, R);
-    gr.addColorStop(0, `rgba(${n.c},0.3)`);
-    gr.addColorStop(1, `rgba(${n.c},0)`);
-    g.fillStyle = gr;
-    g.fillRect(0, 0, T, T);
-  }
-  for (const st of STARS) {
-    g.fillStyle = `rgba(255,255,255,${0.35 + 0.5 * st.z})`;
-    g.beginPath();
-    g.arc(st.x * T, st.y * T, st.s * (0.6 + 0.4 * st.z), 0, Math.PI * 2);
-    g.fill();
+  g.fillStyle = "#0b0e14";
+  g.fillRect(0, 0, DOT_TILE, DOT_TILE);
+  g.fillStyle = "rgba(0,229,255,0.28)";
+  for (let i = 0; i < 10; i++) {
+    for (let j = 0; j < 10; j++) {
+      g.beginPath();
+      g.arc(i * 34 + 17, j * 34 + 17, 1.8, 0, Math.PI * 2);
+      g.fill();
+    }
   }
   return cv;
 }
 function drawSpace(c, W, H, t, ox, oy) {
   if (!spaceTile) spaceTile = makeSpaceTile();
   if (!c.__spacePat) c.__spacePat = c.createPattern(spaceTile, "repeat");
-  // parallax: the background drifts slowly against the camera
-  const px = ((ox * 0.3) % 1024 + 1024) % 1024;
-  const py = ((oy * 0.3) % 1024 + 1024) % 1024;
+  const px = ((ox * 0.3) % DOT_TILE + DOT_TILE) % DOT_TILE;
+  const py = ((oy * 0.3) % DOT_TILE + DOT_TILE) % DOT_TILE;
   c.save();
-  c.fillStyle = "#080a1a";
+  c.fillStyle = "#0b0e14";
   c.fillRect(0, 0, W, H);
   c.translate(-px, -py);
   c.fillStyle = c.__spacePat;
@@ -945,6 +940,7 @@ socket.on("connect_error", () => {
 
 socket.on("state", (s) => {
   state = s;
+  stateVersion++;
   renderLeaderboard();
   refreshPanel();
   renderKillFeed();
@@ -1078,12 +1074,40 @@ function handleDeath() {
 
 // Server sends positions 20x/sec. Smooth each cell toward its latest position
 // every frame so movement (and the camera) doesn't jump in steps.
-const dispPos = new Map();
-function smoothView() {
+// ---------- client-side prediction for YOUR blob ----------
+// Your blob moves on your screen right away (same maths as the server),
+// then gently corrects toward the server's position whenever a new state arrives.
+const dispPos = new Map();   // other players: smoothed positions
+const predCells = new Map(); // your cells: predicted positions
+let stateVersion = 0;        // bumps every time a server state arrives
+let lastSeenVersion = -1;
+let lastFrameT = performance.now();
+const SERVER_BASE_SPEED = 4.4;
+
+function smoothView(dtMs) {
   const view = {};
   const next = new Map();
+  const nextPred = new Map();
+  const reconcile = stateVersion !== lastSeenVersion;
+  lastSeenVersion = stateVersion;
+
   for (const id in state.players) {
     const p = state.players[id];
+    if (id === myId && playing && p.cells.length) {
+      const cells = p.cells.map((c) => {
+        let pr = predCells.get(c.id) || { x: c.x, y: c.y };
+        if (reconcile) {
+          const ex = c.x - pr.x, ey = c.y - pr.y;
+          pr = Math.hypot(ex, ey) > 300
+            ? { x: c.x, y: c.y }                       // far off (respawn, teleport): snap
+            : { x: pr.x + ex * 0.3, y: pr.y + ey * 0.3 }; // near: ease toward server
+        }
+        nextPred.set(c.id, pr);
+        return { id: c.id, x: pr.x, y: pr.y, mass: c.mass };
+      });
+      view[id] = { name: p.name, color: p.color, cells };
+      continue;
+    }
     const cells = p.cells.map((c) => {
       const prev = dispPos.get(c.id) || { x: c.x, y: c.y };
       const d = { x: prev.x + (c.x - prev.x) * 0.35, y: prev.y + (c.y - prev.y) * 0.35 };
@@ -1092,8 +1116,31 @@ function smoothView() {
     });
     view[id] = { name: p.name, color: p.color, cells };
   }
+
+  // move your predicted cells toward the mouse, exactly like the server does
+  const me = view[myId];
+  if (me && me.cells.length && playing) {
+    const ax = me.cells.reduce((a, c) => a + c.x, 0) / me.cells.length;
+    const ay = me.cells.reduce((a, c) => a + c.y, 0) / me.cells.length;
+    const tx = paused ? ax : ax + (pointer.x - canvas.width / 2);
+    const ty = paused ? ay : ay + (pointer.y - canvas.height / 2);
+    const k = Math.min(dtMs, 100) / 50; // server runs 50 ms ticks
+    for (const c of me.cells) {
+      const dx = tx - c.x, dy = ty - c.y, dd = Math.hypot(dx, dy);
+      const sp = Math.max(1.6, SERVER_BASE_SPEED - Math.sqrt(c.mass) * 0.14) * k;
+      if (dd > 1) {
+        const step = Math.min(sp, dd);
+        c.x += (dx / dd) * step;
+        c.y += (dy / dd) * step;
+      }
+      nextPred.set(c.id, { x: c.x, y: c.y });
+    }
+  }
+
   dispPos.clear();
-  for (const [k, v] of next) dispPos.set(k, v);
+  for (const [kk, v] of next) dispPos.set(kk, v);
+  predCells.clear();
+  for (const [kk, v] of nextPred) predCells.set(kk, v);
   return view;
 }
 
@@ -1106,7 +1153,10 @@ function gameLoop() {
     return;
   }
 
-  const P = smoothView();
+  const nowF = performance.now();
+  const dt = nowF - lastFrameT;
+  lastFrameT = nowF;
+  const P = smoothView(dt);
   const me = P[myId];
   if (!me) return;
   if (me.cells.length === 0) {
@@ -1124,6 +1174,10 @@ function gameLoop() {
     runStats.eats++;
     if (settings.anim) floaters.push({ text: "+" + Math.round(mass - lastMass), x: avgX, y: avgY, life: 1 });
     burstAt(avgX, avgY, me.color || "#00e5ff");
+  }
+  if (lastMass >= 0 && mass < lastMass - 2) {
+    if (settings.anim) floaters.push({ text: "-" + Math.round(lastMass - mass), x: avgX, y: avgY, life: 1, color: "#f87171" });
+    burstAt(avgX, avgY, "#f87171");
   }
   if (lastMass >= 0 && milestoneIdx < MILESTONES.length && mass >= MILESTONES[milestoneIdx]) {
     toast = { text: "🎉 " + MILESTONES[milestoneIdx] + " mass!", life: 1.6 };
@@ -1261,7 +1315,7 @@ function gameLoop() {
   floaters = floaters.filter((f) => f.life > 0);
   for (const f of floaters) {
     ctx.globalAlpha = Math.max(0, f.life);
-    ctx.fillStyle = "#fde047";
+    ctx.fillStyle = f.color || "#fde047";
     ctx.fillText(f.text, f.x - camX, f.y - camY - (1 - f.life) * 40);
     f.life -= 0.02;
   }
